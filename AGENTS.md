@@ -50,6 +50,10 @@ CLI/JSON usage: `SKILL.md`.
   `build.sh`, `build-fast.sh`, `build-ucrt.sh`, `fuzz/build.sh`). Adding a
   `src/*.c` requires updating all of them. `src/main.c` is deliberately excluded
   from the fuzz build.
+- The default thread count is `farc_get_cpu_count()` (`src/win_fs.c`): physical cores within the
+  process affinity mask, not logical processors. Measured on a 6-core/12-thread CPU, 12 threads
+  compressed slower than 6 with every codec.
+- `lz4hc.c` is built with `-O2`: about 15-30% faster at levels 9-12 than `-Os`, for ~32 KB.
 - The per-file `-O3` (hot codecs) / `-Os` (cold) split and `-Wl,--gc-sections` are
   what keep the single-exe size claim true; binary size is a headline feature, so
   don't add codecs or heavyweight flags casually.
