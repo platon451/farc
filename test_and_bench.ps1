@@ -744,7 +744,7 @@ if (!$SkipTests) {
     # 18h. Replay all binary fuzz crash reproducers in fuzz/crashes_regress/
     $fuzzRegDir = Join-Path $root 'fuzz\crashes_regress'
     if (Test-Path $fuzzRegDir) {
-        $reproFiles = Get-ChildItem -File $fuzzRegDir | Where-Object { $_.Extension -in '.zip', '.zst', '.tar' }
+        $reproFiles = Get-ChildItem -File $fuzzRegDir | Where-Object { $_.Extension -in '.zip', '.zst', '.lz4', '.tar' }
         foreach ($rf in $reproFiles) {
             $targetArc = $rf.FullName
             $tmpWrapped = $null
@@ -895,7 +895,39 @@ if (!$SkipTests) {
     if ($ecBadLz -ne 1 -or $blObj.ok -or !($blObj.error -match 'lz4')) {
         throw "Corrupt .lz4 JSON error check failed: exit=$ecBadLz json=$badLzJson"
     }
-    Write-Host "  [PASS] LZ4 frame: single-file .lz4, .tar.lz4, levels, cat/grep & corruption detection" -ForegroundColor Green
+    # Truncated / empty .lz4, .zst & .tar.lz4 must be rejected by t and x, with a message in both modes
+    $zsTr = "$work\trunc_src.zst"
+    & $farc a -q $zsTr $lzSrc
+    if ($LASTEXITCODE -ne 0) { throw "farc .zst pack for truncation test failed" }
+    foreach ($good in @($lzArc, $zsTr, $tlzArc)) {
+        $gb = [IO.File]::ReadAllBytes($good)
+        $ext = if ($good -eq $tlzArc) { '.tar.lz4' } else { [IO.Path]::GetExtension($good) }
+        foreach ($keep in @(0, 2, 7, [int]($gb.Length / 2), ($gb.Length - 6), ($gb.Length - 1))) {
+            $cut = "$work\cut_$keep$ext"
+            $cb = New-Object byte[] $keep
+            [Array]::Copy($gb, $cb, $keep)
+            [IO.File]::WriteAllBytes($cut, $cb)
+            $ErrorActionPreference = 'Continue'
+            $cutJson = (& $farc t --json $cut 2>$null | Out-String); $ecT = $LASTEXITCODE
+            $cutText = (& $farc t $cut 2>&1 | Out-String); $ecH = $LASTEXITCODE
+            & $farc x -q $cut -o "$work\cut_out" 2>&1 | Out-Null; $ecX = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($ecT -ne 1 -or $ecH -ne 1 -or $ecX -ne 1 -or ($cutJson | ConvertFrom-Json).ok -or $cutText -notmatch 'farc: ') {
+                throw "Truncated $ext ($keep bytes) not rejected: t=$ecT/$ecH x=$ecX json=$cutJson text=$cutText"
+            }
+            if ($ext -ne '.tar.lz4' -and (Test-Path "$work\cut_out\cut_$keep")) { throw "Truncated $ext left partial output" }
+        }
+    }
+    # Concatenated frames decode back to back
+    $catLz = "$work\concat.lz4"
+    $lzGood = [IO.File]::ReadAllBytes($lzArc)
+    [IO.File]::WriteAllBytes($catLz, [byte[]]($lzGood + $lzGood))
+    & $farc x -q $catLz -o "$work\concat_out"
+    if ($LASTEXITCODE -ne 0) { throw "Concatenated .lz4 extract failed" }
+    $rawOne = [IO.File]::ReadAllBytes($lzSrc)
+    [IO.File]::WriteAllBytes("$work\concat_ref", [byte[]]($rawOne + $rawOne))
+    if ((Get-FileHash "$work\concat_ref").Hash -ne (Get-FileHash "$work\concat_out\concat").Hash) { throw "Concatenated .lz4 mismatch" }
+    Write-Host "  [PASS] LZ4 frame: single-file .lz4, .tar.lz4, levels, cat/grep, concatenated frames, corruption & truncation detection (+ .zst)" -ForegroundColor Green
 
     # 19c. Uncompressed streaming .tar + ustar magic auto-detect
     $rawTarArc = "$work\farc_raw.tar"
