@@ -8,7 +8,7 @@ It focuses on fast `.zip` (plus `PK`-magic `.docx/.xlsx/.pptx/.whl/.jar/.apk/.ep
 
 ## Highlights
 
-- **Single 1,014 KB static `.exe` (`1,037,824 bytes`), zero third-party DLLs:** Links only to Windows system DLLs (`KERNEL32.dll`, `msvcrt.dll`, `SHELL32.dll`) while compiling **all** `libdeflate` levels (`0..12`), **all** `zstd` levels (`1..19` + LDM + runtime BMI2), and **LZ4 frame + HC**, with `-O3` on hot codecs, `-Os` on cold paths, and `-Wl,--gc-sections`. Adding LZ4 grew the binary past `Rar.exe` (816 KB) but keeps it **2.38x smaller** than `7z.exe + 7z.dll` (2.36 MB) and **3.23x smaller** than `WinRAR.exe` (3.20 MB).
+- **Single 1,014 KB static `.exe` (`1,038,336 bytes`), zero third-party DLLs:** Links only to Windows system DLLs (`KERNEL32.dll`, `msvcrt.dll`, `SHELL32.dll`) while compiling **all** `libdeflate` levels (`0..12`), **all** `zstd` levels (`1..19` + LDM + runtime BMI2), and **LZ4 frame + HC**, with `-O3` on hot codecs, `-Os` on cold paths, and `-Wl,--gc-sections`. Adding LZ4 grew the binary past `Rar.exe` (816 KB) but keeps it **2.38x smaller** than `7z.exe + 7z.dll` (2.36 MB) and **3.23x smaller** than `WinRAR.exe` (3.20 MB).
 - **Standard RFC 1951 `.zip` with parallel single-file Deflate:**
   - Multi-file compression uses a bounded reorder ring across all cores.
   - Files >4 MB are split into 1 MB chunks, compressed in parallel via a ~60-line extension (`libdeflate_deflate_compress_sync`, isolated in [`patches/libdeflate_sync_flush.patch`](patches/libdeflate_sync_flush.patch)) emitting `BFINAL=0` + byte-aligned empty stored blocks (`000` + pad + `00 00 FF FF`), concatenated verbatim, and CRC32-combined in `O(log N)` via GF(2) matrix squaring. Output is standard `.zip` verified bit-for-bit by 7-Zip, WinRAR 7.23, and .NET `Expand-Archive`.
@@ -35,7 +35,7 @@ Measured on **Intel Core i5-7300HQ** (4 physical cores, AVX2/BMI2, Windows, warm
 
 | Tool | Size on Disk | Relative to `farc` |
 | --- | ---: | ---: |
-| **`farc.exe` v1.3.0 (Full ZIP + Full Zstd `1..19` + LZ4)** | **1,013.5 KB** | **1.00x** |
+| **`farc.exe` v1.3.0 (Full ZIP + Full Zstd `1..19` + LZ4)** | **1,014.0 KB** | **1.00x** |
 | `Rar.exe` (WinRAR 7.23 CLI) | 816.2 KB | 0.81x |
 | `7z.exe + 7z.dll` (7-Zip CLI) | 2,414.5 KB (2.36 MB) | 2.38x |
 | `WinRAR.exe` (GUI) | 3,275.7 KB (3.20 MB) | 3.23x |
