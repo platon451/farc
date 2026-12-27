@@ -1023,6 +1023,52 @@ if (!$SkipTests) {
     }
     Write-Host "  [PASS] Multi-threaded LZ4: -t 1/2/3/16 round-trips, output independent of thread count" -ForegroundColor Green
 
+    # 19b3b. Damage only the content checksum can catch: stored (incompressible) blocks and the
+    # checksum itself, with checksumming on its own thread (-t 4) and in the library (-t 1)
+    $ckBuf = New-Object byte[] 3000000
+    [Random]::new(99).NextBytes($ckBuf)
+    [IO.File]::WriteAllBytes("$work\lz4ck.bin", $ckBuf)
+    $ckArc = "$work\lz4ck.bin.lz4"
+    & $farc a -q $ckArc "$work\lz4ck.bin"
+    $ckGood = [IO.File]::ReadAllBytes($ckArc)
+    $ckTwice = [byte[]]($ckGood + $ckGood)
+    $ckBad = "$work\lz4ck_bad.lz4"
+    foreach ($th in @(1, 4)) {
+        [IO.File]::WriteAllBytes($ckBad, $ckTwice)
+        & $farc t -q -t $th $ckBad
+        if ($LASTEXITCODE -ne 0) { throw "Intact concatenated .lz4 rejected (-t $th)" }
+        foreach ($pos in @(100, 1500000, ($ckGood.Length - 1), ($ckGood.Length + 1500000), ($ckTwice.Length - 4))) {
+            $ckTwice[$pos] = $ckTwice[$pos] -bxor 1
+            [IO.File]::WriteAllBytes($ckBad, $ckTwice)
+            $ckTwice[$pos] = $ckTwice[$pos] -bxor 1
+            $ErrorActionPreference = 'Continue'
+            $ckMsg = (& $farc t -t $th $ckBad 2>&1 | Out-String); $ecCk = $LASTEXITCODE
+            & $farc x -q -t $th $ckBad -o "$work\lz4ck_out" 2>&1 | Out-Null; $ecCx = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($ecCk -ne 1 -or $ecCx -ne 1 -or $ckMsg -notmatch 'hecksum' -or (Test-Path "$work\lz4ck_out\lz4ck_bad")) {
+                throw "Flipped bit at $pos not caught by the lz4 content checksum (-t $th): t=$ecCk x=$ecCx $ckMsg"
+            }
+        }
+    }
+    Write-Host "  [PASS] LZ4 content checksum catches single flipped bits (threaded and in-library)" -ForegroundColor Green
+
+    # 19b4. Default thread count follows the cores this process may use (children inherit affinity)
+    $self = [Diagnostics.Process]::GetCurrentProcess()
+    $oldAff = $self.ProcessorAffinity
+    $defThreads = {
+        $ErrorActionPreference = 'Continue'
+        $h = (& $farc --help 2>&1 | Out-String)
+        if ($h -notmatch 'default: (\d+) = available physical cores') { throw "no default thread count in help" }
+        [int]$Matches[1]
+    }
+    $thAll = & $defThreads
+    try { $self.ProcessorAffinity = [IntPtr]1; $thOne = & $defThreads }
+    finally { $self.ProcessorAffinity = $oldAff }
+    if ($thOne -ne 1 -or $thAll -lt 1 -or $thAll -gt [Environment]::ProcessorCount) {
+        throw "Default thread count wrong: all=$thAll pinned-to-one=$thOne logical=$([Environment]::ProcessorCount)"
+    }
+    Write-Host "  [PASS] Default threads = available physical cores ($thAll here, 1 when pinned to one CPU)" -ForegroundColor Green
+
     # 19c. Uncompressed streaming .tar + ustar magic auto-detect
     $rawTarArc = "$work\farc_raw.tar"
     & $farc a -q $rawTarArc $src
@@ -1182,7 +1228,7 @@ if (!$SkipTests) {
 
     Remove-Item -Recurse -Force $work
     $skipNote = if ($missingTools.Count) { " [$($missingTools -join ', ') not found - related interop checks were SKIPPED]" } else { '' }
-    Write-Host "ALL 56 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
+    Write-Host "ALL 58 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
 }
 
 # ==============================================================================
