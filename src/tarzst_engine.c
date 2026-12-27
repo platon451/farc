@@ -2472,6 +2472,7 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
     size_t entry_count = 0;
     size_t shown_count = 0;
     size_t files_scanned = 0;
+    size_t files_failed = 0;
     size_t match_count = 0;
     bool cat_found = false;
     bool truncated = false;
@@ -2661,6 +2662,9 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
                     break;
                 }
             } else {
+                /* Over the in-memory cap: not searched, so report it */
+                if (is_reg && size > (256ULL * 1024ULL * 1024ULL) &&
+                    (!glob || farc_entry_matches_glob(name, glob))) files_failed++;
                 if (padded > 0 && zst_reader_skip(&zr, padded) != 0) rc = -1;
             }
         } else {
@@ -2805,9 +2809,12 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
         }
     } else if (op == TAR_OP_GREP && rc == 0 && json_mode) {
         double dt_ms = (farc_now_sec() - t0) * 1000.0;
-        farc_json_printf("],\"matches_found\":%zu,\"files_scanned\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
-                match_count, files_scanned, truncated ? "true" : "false", dt_ms);
+        farc_json_printf("],\"matches_found\":%zu,\"files_scanned\":%zu,\"files_failed\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
+                match_count, files_scanned, files_failed, truncated ? "true" : "false", dt_ms);
         farc_json_end(true, NULL);
+    } else if (op == TAR_OP_GREP && rc == 0 && files_failed > 0) {
+        fflush(stdout);
+        farc_err("farc: warning: %zu entries over 256 MB were not searched\n", files_failed);
     } else if (op == TAR_OP_CAT && !cat_found && rc == 0) {
         if (json_mode) {
             farc_json_puts("{\"ok\":false,\"error\":\"entry not found\",\"file\":");

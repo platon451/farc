@@ -67,7 +67,7 @@ All JSON responses are single-line NDJSON objects on `stdout` with **0 bytes on 
   - Archive (`.zip`/`.tar.*`): `{"ok":true,"file":"...","size":N,"returned_bytes":K,"line_start":A,"line_end":B,"total_lines":T,"content":"..."}` *(line fields present when `--lines` is set)*
   - Single-file (`.zst`/`.gz`): `{"ok":true,"file":"...","returned_bytes":K,"content":"..."}`
 - **`grep --json`:**
-  - Archive (`.zip`/`.tar.*`, `-C N` adds `before`/`after`): `{"ok":true,"format":"...","archive":"...","pattern":"...","matches":[{"file":"...","line":123,"text":"...","before":[...],"after":[...]}],"matches_found":N,"files_scanned":M,"truncated":bool,"elapsed_ms":ms}`
+  - Archive (`.zip`/`.tar.*`, `-C N` adds `before`/`after`): `{"ok":true,"format":"...","archive":"...","pattern":"...","matches":[{"file":"...","line":123,"text":"...","before":[...],"after":[...]}],"matches_found":N,"files_scanned":M,"files_failed":F,"truncated":bool,"elapsed_ms":ms}` *(`files_failed` > 0: that many entries were corrupt, encrypted or too large and were **not** searched, so matches may be missing)*
   - Single-file (`.zst`/`.gz`/`.lz4`): `{"ok":true,"format":"zst|gz|lz4","seekable":bool,"archive":"...","pattern":"...","matches":[{"line":123,"text":"..."}],"matches_found":N,"truncated":bool,"elapsed_ms":ms}`
 
 ## Quick Reference
