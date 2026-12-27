@@ -603,9 +603,10 @@ static int zst_writer_init_ex(zst_writer *zw, HANDLE hout, int level, int thread
 
         LZ4F_errorCode_t cr = LZ4F_createCompressionContext(&zw->lz4c, LZ4F_VERSION);
         zw->in_cap = ZST_IN_BUF_SIZE;
-        /* NULL prefs = worst case of single-threaded mode, see the fallback below */
+        LZ4F_preferences_t st_prefs = prefs; /* the fallback below needs room for this mode too */
+        st_prefs.nbWorkers = 0;
         zw->out_cap = FARC_MAX(LZ4F_compressBound(zw->in_cap, &prefs),
-                               LZ4F_compressBound(zw->in_cap, NULL)) + LZ4F_HEADER_SIZE_MAX;
+                               LZ4F_compressBound(zw->in_cap, &st_prefs)) + LZ4F_HEADER_SIZE_MAX;
         zw->in_buf = (uint8_t *)malloc(zw->in_cap);
         zw->out_buf = (uint8_t *)malloc(zw->out_cap);
         if (LZ4F_isError(cr) || !zw->lz4c || !zw->in_buf || !zw->out_buf) {
@@ -617,8 +618,7 @@ static int zst_writer_init_ex(zst_writer *zw, HANDLE hout, int level, int thread
         size_t hn = LZ4F_compressBegin(zw->lz4c, zw->out_buf, zw->out_cap, &prefs);
         if (LZ4F_isError(hn) && prefs.nbWorkers > 0) {
             /* no worker thread could be started: compress on this thread instead */
-            prefs.nbWorkers = 0;
-            hn = LZ4F_compressBegin(zw->lz4c, zw->out_buf, zw->out_cap, &prefs);
+            hn = LZ4F_compressBegin(zw->lz4c, zw->out_buf, zw->out_cap, &st_prefs);
         }
         if (LZ4F_isError(hn) || (hn > 0 && farc_bw_write(&zw->bw, zw->out_buf, hn) != 0)) {
             free(zw->in_buf); free(zw->out_buf);
