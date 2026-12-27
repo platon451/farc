@@ -3,6 +3,7 @@
 #include "gz_stream.h"
 #include "libdeflate.h"
 #include "lz4frame.h"
+#include "xxhash.h"
 #include "zstd.h"
 
 #define GZ_CHUNK_SIZE       (1024U * 1024U)
@@ -15,6 +16,8 @@
 #define ZST_DEC_IN_SIZE     (256U * 1024U)
 #define ZST_DEC_OUT_SIZE    (512U * 1024U)
 #define TAR_BLOCK_SIZE      512U
+#define LZ4_MAGIC           0x184D2204U
+#define LZ4_HASH_SLOTS      4
 #define LZ4_MT_MIN_BYTES    (1024U * 1024U) /* the library cuts input into 512 KB jobs */
 
 #define SMALL_EXTRACT_LIMIT (256U * 1024U)
@@ -553,6 +556,121 @@ static int gz_enc_finish(gz_enc_ctx *ctx, farc_buf_writer *bw, bool had_error) {
 }
 
 /* =========================================================================
+ * ASYNC RING WRITER (disk writes on their own thread)
+ * ========================================================================= */
+
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    bool ready;
+} async_chunk_slot;
+
+typedef struct {
+    HANDLE hout;
+    HANDLE thread;
+    async_chunk_slot slots[ASYNC_RING_SLOTS];
+    CRITICAL_SECTION cs;
+    CONDITION_VARIABLE cv_ready;
+    CONDITION_VARIABLE cv_free;
+    size_t head;
+    size_t tail;
+    bool stop;
+    bool error;
+} async_big_writer;
+
+static DWORD WINAPI async_big_writer_proc(LPVOID arg) {
+    async_big_writer *aw = (async_big_writer *)arg;
+    for (;;) {
+        EnterCriticalSection(&aw->cs);
+        while (!aw->stop && aw->head == aw->tail) {
+            SleepConditionVariableCS(&aw->cv_ready, &aw->cs, INFINITE);
+        }
+        if (aw->head == aw->tail && aw->stop) {
+            LeaveCriticalSection(&aw->cs);
+            break;
+        }
+        size_t idx = aw->head % ASYNC_RING_SLOTS;
+        uint8_t *buf = aw->slots[idx].buf;
+        size_t len = aw->slots[idx].len;
+        bool err = aw->error;
+        LeaveCriticalSection(&aw->cs);
+
+        if (!err && len > 0) {
+            if (!farc_write_all(aw->hout, buf, len)) err = true;
+        }
+
+        EnterCriticalSection(&aw->cs);
+        if (err) aw->error = true;
+        aw->slots[idx].ready = false;
+        aw->head++;
+        WakeConditionVariable(&aw->cv_free);
+        LeaveCriticalSection(&aw->cs);
+    }
+    return 0;
+}
+
+static int async_bw_start(async_big_writer *aw, HANDLE hout) {
+    memset(aw, 0, sizeof(*aw));
+    aw->hout = hout;
+    for (int i = 0; i < ASYNC_RING_SLOTS; i++) {
+        aw->slots[i].buf = (uint8_t *)malloc(ASYNC_CHUNK_SIZE);
+        if (!aw->slots[i].buf) {
+            for (int k = 0; k < i; k++) free(aw->slots[k].buf);
+            return -1;
+        }
+    }
+    InitializeCriticalSection(&aw->cs);
+    InitializeConditionVariable(&aw->cv_ready);
+    InitializeConditionVariable(&aw->cv_free);
+    aw->thread = CreateThread(NULL, 0, async_big_writer_proc, aw, 0, NULL);
+    if (!aw->thread) {
+        DeleteCriticalSection(&aw->cs);
+        for (int i = 0; i < ASYNC_RING_SLOTS; i++) free(aw->slots[i].buf);
+        return -1;
+    }
+    return 0;
+}
+
+static uint8_t *async_bw_acquire(async_big_writer *aw) {
+    EnterCriticalSection(&aw->cs);
+    while (!aw->error && (aw->tail - aw->head) >= ASYNC_RING_SLOTS) {
+        SleepConditionVariableCS(&aw->cv_free, &aw->cs, INFINITE);
+    }
+    bool err = aw->error;
+    size_t idx = aw->tail % ASYNC_RING_SLOTS;
+    LeaveCriticalSection(&aw->cs);
+    return err ? NULL : aw->slots[idx].buf;
+}
+
+static int async_bw_submit(async_big_writer *aw, size_t len) {
+    EnterCriticalSection(&aw->cs);
+    bool err = aw->error;
+    if (!err) {
+        size_t idx = aw->tail % ASYNC_RING_SLOTS;
+        aw->slots[idx].len = len;
+        aw->slots[idx].ready = true;
+        aw->tail++;
+        WakeConditionVariable(&aw->cv_ready);
+    }
+    LeaveCriticalSection(&aw->cs);
+    return err ? -1 : 0;
+}
+
+static int async_bw_finish(async_big_writer *aw) {
+    EnterCriticalSection(&aw->cs);
+    aw->stop = true;
+    WakeConditionVariable(&aw->cv_ready);
+    LeaveCriticalSection(&aw->cs);
+
+    WaitForSingleObject(aw->thread, INFINITE);
+    CloseHandle(aw->thread);
+    bool err = aw->error;
+    DeleteCriticalSection(&aw->cs);
+    for (int i = 0; i < ASYNC_RING_SLOTS; i++) free(aw->slots[i].buf);
+    return err ? -1 : 0;
+}
+
+/* =========================================================================
  * UNIFIED STREAMING WRITER (Zstd MT / Seekable Zstd / Parallel Gzip / Raw TAR)
  * ========================================================================= */
 
@@ -561,6 +679,9 @@ typedef struct {
     bool seekable;
     ZSTD_CCtx *cctx;
     LZ4F_cctx *lz4c;
+    async_big_writer *aw;  /* multi-threaded lz4 only: output goes here instead of bw */
+    uint8_t *aw_slot;      /* slot being filled, NULL if none */
+    size_t aw_used;
     seek_enc_ctx seek;
     gz_enc_ctx gz;
     farc_buf_writer bw;
@@ -571,6 +692,33 @@ typedef struct {
     size_t out_cap;
     bool error;
 } zst_writer;
+
+/* Where lz4 output goes next: always at least out_cap bytes, NULL on write error */
+static uint8_t *lz4_out_begin(zst_writer *zw, size_t *cap) {
+    if (!zw->aw) {
+        *cap = zw->out_cap;
+        return zw->out_buf;
+    }
+    if (zw->aw_slot && ASYNC_CHUNK_SIZE - zw->aw_used < zw->out_cap) {
+        zw->aw_slot = NULL;
+        if (async_bw_submit(zw->aw, zw->aw_used) != 0) return NULL;
+    }
+    if (!zw->aw_slot) {
+        zw->aw_slot = async_bw_acquire(zw->aw);
+        zw->aw_used = 0;
+        if (!zw->aw_slot) return NULL;
+    }
+    *cap = ASYNC_CHUNK_SIZE - zw->aw_used;
+    return zw->aw_slot + zw->aw_used;
+}
+
+static int lz4_out_commit(zst_writer *zw, size_t n) {
+    if (zw->aw) {
+        zw->aw_used += n;
+        return 0;
+    }
+    return n > 0 ? farc_bw_write(&zw->bw, zw->out_buf, n) : 0;
+}
 
 static int zst_writer_init_ex(zst_writer *zw, HANDLE hout, int level, int threads,
                               uint64_t est_bytes, bool seekable, farc_tar_codec codec) {
@@ -625,6 +773,11 @@ static int zst_writer_init_ex(zst_writer *zw, HANDLE hout, int level, int thread
             LZ4F_freeCompressionContext(zw->lz4c);
             farc_bw_free(&zw->bw);
             return -1;
+        }
+        /* Keep disk writes off this thread, which feeds the workers. Optional: on failure bw is used. */
+        if (prefs.nbWorkers > 0 && zw->out_cap <= ASYNC_CHUNK_SIZE && farc_bw_flush(&zw->bw) == 0) {
+            zw->aw = (async_big_writer *)malloc(sizeof(*zw->aw));
+            if (zw->aw && async_bw_start(zw->aw, hout) != 0) { free(zw->aw); zw->aw = NULL; }
         }
         return 0;
     }
@@ -683,14 +836,16 @@ static int zst_writer_feed(zst_writer *zw, const void *data, size_t len, ZSTD_En
         while (off < len) {
             /* out_cap is the bound for in_cap bytes of input */
             size_t take = FARC_MIN(len - off, zw->in_cap);
-            size_t n = LZ4F_compressUpdate(zw->lz4c, zw->out_buf, zw->out_cap,
-                                          p + off, take, NULL);
+            size_t cap = 0;
+            uint8_t *dst = lz4_out_begin(zw, &cap);
+            if (!dst) { zw->error = true; return -1; }
+            size_t n = LZ4F_compressUpdate(zw->lz4c, dst, cap, p + off, take, NULL);
             if (LZ4F_isError(n)) {
                 farc_err("farc: lz4 compress error: %s\n", LZ4F_getErrorName(n));
                 zw->error = true;
                 return -1;
             }
-            if (n > 0 && farc_bw_write(&zw->bw, zw->out_buf, n) != 0) {
+            if (lz4_out_commit(zw, n) != 0) {
                 zw->error = true;
                 return -1;
             }
@@ -990,14 +1145,21 @@ static int zst_writer_finish(zst_writer *zw) {
         rc = zw->error ? -1 : 0;
         if (rc == 0 && zw->in_used > 0) rc = zst_writer_flush_in(zw);
         /* With worker threads, several jobs can remain: a full buffer means call again */
-        for (size_t n = zw->out_cap; rc == 0 && n == zw->out_cap; ) {
-            n = LZ4F_compressEnd(zw->lz4c, zw->out_buf, zw->out_cap, NULL);
+        for (size_t n = 0, cap = 0; rc == 0 && n == cap; ) {
+            uint8_t *dst = lz4_out_begin(zw, &cap);
+            if (!dst) { rc = -1; break; }
+            n = LZ4F_compressEnd(zw->lz4c, dst, cap, NULL);
             if (LZ4F_isError(n)) {
                 farc_err("farc: lz4 compress error: %s\n", LZ4F_getErrorName(n));
                 rc = -1;
-            } else if (n > 0 && farc_bw_write(&zw->bw, zw->out_buf, n) != 0) {
+            } else if (lz4_out_commit(zw, n) != 0) {
                 rc = -1;
             }
+        }
+        if (zw->aw) {
+            if (rc == 0 && zw->aw_slot && async_bw_submit(zw->aw, zw->aw_used) != 0) rc = -1;
+            if (async_bw_finish(zw->aw) != 0) rc = -1;
+            free(zw->aw);
         }
         if (rc == 0) rc = farc_bw_flush(&zw->bw);
         free(zw->in_buf);
@@ -1158,117 +1320,6 @@ static void seek_dec_stop(seek_dec_ctx *ctx) {
 /* =========================================================================
  * ASYNC DOUBLE-BUFFERED LARGE-FILE WRITER & SMALL-FILE NTFS POOL
  * ========================================================================= */
-
-typedef struct {
-    uint8_t *buf;
-    size_t len;
-    bool ready;
-} async_chunk_slot;
-
-typedef struct {
-    HANDLE hout;
-    HANDLE thread;
-    async_chunk_slot slots[ASYNC_RING_SLOTS];
-    CRITICAL_SECTION cs;
-    CONDITION_VARIABLE cv_ready;
-    CONDITION_VARIABLE cv_free;
-    size_t head;
-    size_t tail;
-    bool stop;
-    bool error;
-} async_big_writer;
-
-static DWORD WINAPI async_big_writer_proc(LPVOID arg) {
-    async_big_writer *aw = (async_big_writer *)arg;
-    for (;;) {
-        EnterCriticalSection(&aw->cs);
-        while (!aw->stop && aw->head == aw->tail) {
-            SleepConditionVariableCS(&aw->cv_ready, &aw->cs, INFINITE);
-        }
-        if (aw->head == aw->tail && aw->stop) {
-            LeaveCriticalSection(&aw->cs);
-            break;
-        }
-        size_t idx = aw->head % ASYNC_RING_SLOTS;
-        uint8_t *buf = aw->slots[idx].buf;
-        size_t len = aw->slots[idx].len;
-        bool err = aw->error;
-        LeaveCriticalSection(&aw->cs);
-
-        if (!err && len > 0) {
-            if (!farc_write_all(aw->hout, buf, len)) err = true;
-        }
-
-        EnterCriticalSection(&aw->cs);
-        if (err) aw->error = true;
-        aw->slots[idx].ready = false;
-        aw->head++;
-        WakeConditionVariable(&aw->cv_free);
-        LeaveCriticalSection(&aw->cs);
-    }
-    return 0;
-}
-
-static int async_bw_start(async_big_writer *aw, HANDLE hout) {
-    memset(aw, 0, sizeof(*aw));
-    aw->hout = hout;
-    for (int i = 0; i < ASYNC_RING_SLOTS; i++) {
-        aw->slots[i].buf = (uint8_t *)malloc(ASYNC_CHUNK_SIZE);
-        if (!aw->slots[i].buf) {
-            for (int k = 0; k < i; k++) free(aw->slots[k].buf);
-            return -1;
-        }
-    }
-    InitializeCriticalSection(&aw->cs);
-    InitializeConditionVariable(&aw->cv_ready);
-    InitializeConditionVariable(&aw->cv_free);
-    aw->thread = CreateThread(NULL, 0, async_big_writer_proc, aw, 0, NULL);
-    if (!aw->thread) {
-        DeleteCriticalSection(&aw->cs);
-        for (int i = 0; i < ASYNC_RING_SLOTS; i++) free(aw->slots[i].buf);
-        return -1;
-    }
-    return 0;
-}
-
-static uint8_t *async_bw_acquire(async_big_writer *aw) {
-    EnterCriticalSection(&aw->cs);
-    while (!aw->error && (aw->tail - aw->head) >= ASYNC_RING_SLOTS) {
-        SleepConditionVariableCS(&aw->cv_free, &aw->cs, INFINITE);
-    }
-    bool err = aw->error;
-    size_t idx = aw->tail % ASYNC_RING_SLOTS;
-    LeaveCriticalSection(&aw->cs);
-    return err ? NULL : aw->slots[idx].buf;
-}
-
-static int async_bw_submit(async_big_writer *aw, size_t len) {
-    EnterCriticalSection(&aw->cs);
-    bool err = aw->error;
-    if (!err) {
-        size_t idx = aw->tail % ASYNC_RING_SLOTS;
-        aw->slots[idx].len = len;
-        aw->slots[idx].ready = true;
-        aw->tail++;
-        WakeConditionVariable(&aw->cv_ready);
-    }
-    LeaveCriticalSection(&aw->cs);
-    return err ? -1 : 0;
-}
-
-static int async_bw_finish(async_big_writer *aw) {
-    EnterCriticalSection(&aw->cs);
-    aw->stop = true;
-    WakeConditionVariable(&aw->cv_ready);
-    LeaveCriticalSection(&aw->cs);
-
-    WaitForSingleObject(aw->thread, INFINITE);
-    CloseHandle(aw->thread);
-    bool err = aw->error;
-    DeleteCriticalSection(&aw->cs);
-    for (int i = 0; i < ASYNC_RING_SLOTS; i++) free(aw->slots[i].buf);
-    return err ? -1 : 0;
-}
 
 typedef struct {
     char *out_path;
@@ -1454,6 +1505,87 @@ static bool try_gzip_fast_avx2(const uint8_t *in, size_t in_size,
     return false;
 }
 
+/* Content checksum of .lz4 input on its own thread: XXH32 takes about a third of the
+ * decoding time. The decoder rotates through the slots; consumers and the hasher both
+ * only read a slot, and it is decoded into again once hashed. */
+typedef struct {
+    HANDLE thread;
+    CRITICAL_SECTION cs;
+    CONDITION_VARIABLE cv_work;
+    CONDITION_VARIABLE cv_done;
+    XXH32_state_t *xxh;
+    uint8_t *buf[LZ4_HASH_SLOTS];
+    size_t len[LZ4_HASH_SLOTS];
+    size_t head; /* slots hashed */
+    size_t tail; /* slots submitted */
+    bool stop;
+} lz4_hasher;
+
+static DWORD WINAPI lz4_hasher_proc(LPVOID arg) {
+    lz4_hasher *h = (lz4_hasher *)arg;
+    EnterCriticalSection(&h->cs);
+    for (;;) {
+        while (!h->stop && h->head == h->tail) SleepConditionVariableCS(&h->cv_work, &h->cs, INFINITE);
+        if (h->stop) break;
+        size_t idx = h->head % LZ4_HASH_SLOTS;
+        LeaveCriticalSection(&h->cs);
+        XXH32_update(h->xxh, h->buf[idx], h->len[idx]);
+        EnterCriticalSection(&h->cs);
+        h->head++;
+        WakeConditionVariable(&h->cv_done);
+    }
+    LeaveCriticalSection(&h->cs);
+    return 0;
+}
+
+/* Wait until at most max_pending slots are still unhashed */
+static void lz4_hasher_wait(lz4_hasher *h, size_t max_pending) {
+    EnterCriticalSection(&h->cs);
+    while (h->tail - h->head > max_pending) SleepConditionVariableCS(&h->cv_done, &h->cs, INFINITE);
+    LeaveCriticalSection(&h->cs);
+}
+
+static void lz4_hasher_submit(lz4_hasher *h, size_t len) {
+    EnterCriticalSection(&h->cs);
+    h->len[h->tail % LZ4_HASH_SLOTS] = len;
+    h->tail++;
+    WakeConditionVariable(&h->cv_work);
+    LeaveCriticalSection(&h->cs);
+}
+
+static void lz4_hasher_free(lz4_hasher *h) {
+    if (!h) return;
+    if (h->thread) {
+        EnterCriticalSection(&h->cs);
+        h->stop = true;
+        WakeConditionVariable(&h->cv_work);
+        LeaveCriticalSection(&h->cs);
+        WaitForSingleObject(h->thread, INFINITE);
+        CloseHandle(h->thread);
+    }
+    DeleteCriticalSection(&h->cs);
+    for (int i = 0; i < LZ4_HASH_SLOTS; i++) free(h->buf[i]);
+    XXH32_freeState(h->xxh);
+    free(h);
+}
+
+static lz4_hasher *lz4_hasher_create(size_t slot_size) {
+    lz4_hasher *h = (lz4_hasher *)calloc(1, sizeof(*h));
+    if (!h) return NULL;
+    InitializeCriticalSection(&h->cs);
+    InitializeConditionVariable(&h->cv_work);
+    InitializeConditionVariable(&h->cv_done);
+    h->xxh = XXH32_createState();
+    bool ok = h->xxh != NULL;
+    for (int i = 0; i < LZ4_HASH_SLOTS; i++) {
+        h->buf[i] = (uint8_t *)malloc(slot_size);
+        if (!h->buf[i]) ok = false;
+    }
+    if (ok) h->thread = CreateThread(NULL, 0, lz4_hasher_proc, h, 0, NULL);
+    if (!h->thread) { lz4_hasher_free(h); return NULL; }
+    return h;
+}
+
 typedef struct {
     farc_tar_codec codec;
     HANDLE hin;
@@ -1467,6 +1599,9 @@ typedef struct {
     LZ4F_dctx *lz4d;
     const uint8_t *lz4_src;
     size_t lz4_src_size;
+    lz4_hasher *lz4h;     /* large mapped files only; otherwise the library verifies checksums */
+    bool lz4_in_frame;
+    bool lz4_hash_frame;  /* lz4h: current frame carries a content checksum */
     uint8_t *gz_buf;      /* populated only on <=16 MB single-member AVX2 fast path */
     size_t gz_len;
     bool gz_served;
@@ -1565,6 +1700,10 @@ static int zst_reader_init_ex(zst_reader *zr, HANDLE hin, int threads, farc_tar_
         if (zr->mmap_base) {
             zr->lz4_src = zr->mmap_base;
             zr->lz4_src_size = (size_t)zr->mmap_size;
+            if (threads > 1 && zr->mmap_size >= LZ4_MT_MIN_BYTES) {
+                zr->lz4h = lz4_hasher_create(zr->out_cap);
+                if (zr->lz4h) { free(zr->out_buf); zr->out_buf = NULL; }
+            }
             return 0;
         }
         zr->in_cap = ZST_DEC_IN_SIZE;
@@ -1619,7 +1758,8 @@ static void zst_reader_free(zst_reader *zr) {
     } else if (zr->codec == FARC_TAR_RAW) {
         free(zr->in_buf);
     } else if (zr->codec == FARC_TAR_LZ4) {
-        free(zr->out_buf);
+        if (zr->lz4h) lz4_hasher_free(zr->lz4h); /* owns the output slots */
+        else free(zr->out_buf);
         free(zr->in_buf);
         if (zr->lz4d) LZ4F_freeDecompressionContext(zr->lz4d);
     } else if (zr->parallel_seek) {
@@ -1706,10 +1846,26 @@ static int zst_reader_refill(zst_reader *zr) {
                 zr->lz4_src = zr->in_buf;
                 zr->lz4_src_size = got;
             }
+            LZ4F_decompressOptions_t dopt;
+            memset(&dopt, 0, sizeof(dopt));
+            lz4_hasher *h = zr->lz4h;
+            if (h) {
+                if (!zr->lz4_in_frame) {
+                    /* FLG bit 2: a content checksum ends this frame */
+                    zr->lz4_hash_frame = zr->lz4_src_size >= 5 && farc_rd32(zr->lz4_src) == LZ4_MAGIC &&
+                                         (zr->lz4_src[4] & 0x04) != 0;
+                    lz4_hasher_wait(h, 0);
+                    XXH32_reset(h->xxh, 0);
+                    zr->lz4_in_frame = true;
+                }
+                lz4_hasher_wait(h, LZ4_HASH_SLOTS - 1);
+                zr->out_buf = h->buf[h->tail % LZ4_HASH_SLOTS];
+                dopt.skipChecksums = LZ4F_skipContentChecksum;
+            }
             size_t dst_size = zr->out_cap;
             size_t src_size = zr->lz4_src_size;
             size_t hint = LZ4F_decompress(zr->lz4d, zr->out_buf, &dst_size,
-                                         zr->lz4_src, &src_size, NULL);
+                                         zr->lz4_src, &src_size, &dopt);
             if (LZ4F_isError(hint)) {
                 farc_err("farc: lz4 decompress error: %s\n", LZ4F_getErrorName(hint));
                 zr->error = true;
@@ -1719,8 +1875,23 @@ static int zst_reader_refill(zst_reader *zr) {
             zr->lz4_src_size -= src_size;
             zr->out_len = dst_size;
             zr->frame_done = (hint == 0);
+            if (h && zr->lz4_hash_frame) {
+                if (dst_size > 0) lz4_hasher_submit(h, dst_size);
+                if (zr->frame_done) {
+                    /* The input is mapped, so the stored checksum is right behind us */
+                    lz4_hasher_wait(h, 0);
+                    if (XXH32_digest(h->xxh) != farc_rd32(zr->lz4_src - 4)) {
+                        farc_err("farc: lz4 decompress error: content checksum mismatch\n");
+                        zr->error = true;
+                        return -1;
+                    }
+                }
+            }
             /* Frame finished: allow concatenated frames. */
-            if (zr->frame_done) LZ4F_resetDecompressionContext(zr->lz4d);
+            if (zr->frame_done) {
+                LZ4F_resetDecompressionContext(zr->lz4d);
+                zr->lz4_in_frame = false;
+            }
         }
         return 1;
     }
