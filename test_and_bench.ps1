@@ -741,6 +741,30 @@ if (!$SkipTests) {
     Assert-TreeEqual $stSrc "$work\mt_zo_8\mt_src"  "MT stress (-t 8) ZIP roundtrip"
     Assert-TreeEqual $stSrc "$work\mt_tzo_8\mt_src" "MT stress (-t 8) Seekable TAR.ZST roundtrip"
 
+    # 18g2. ZIP grep must report entries it could not decompress instead of skipping them silently
+    $gfDir = "$work\grep_failed"
+    New-Item -ItemType Directory -Force -Path $gfDir | Out-Null
+    [IO.File]::WriteAllText("$gfDir\a.txt", ("GF_NEEDLE first`n" * 400))
+    [IO.File]::WriteAllText("$gfDir\b.txt", ("GF_NEEDLE second`n" * 400))
+    $gfZip = "$work\grep_failed.zip"
+    & $farc a -q $gfZip $gfDir
+    $gfOk = (& $farc grep --json --max 0 $gfZip "GF_NEEDLE") | ConvertFrom-Json
+    if ($gfOk.files_failed -ne 0 -or $gfOk.files_scanned -ne 2 -or $gfOk.matches_found -ne 800) { throw "ZIP grep on intact archive reported wrong counts" }
+    $gfB = [IO.File]::ReadAllBytes($gfZip)
+    # First local header: flip the first compressed data bytes (after 30 + name + extra)
+    $gfOff = 0
+    while ([BitConverter]::ToUInt32($gfB, $gfOff + 18) -eq 0) {
+        $gfOff += 30 + [BitConverter]::ToUInt16($gfB, $gfOff + 26) + [BitConverter]::ToUInt16($gfB, $gfOff + 28)
+    }
+    $gfData = $gfOff + 30 + [BitConverter]::ToUInt16($gfB, $gfOff + 26) + [BitConverter]::ToUInt16($gfB, $gfOff + 28)
+    $gfB[$gfData] = $gfB[$gfData] -bxor 0xFF
+    [IO.File]::WriteAllBytes($gfZip, $gfB)
+    $gfBad = (& $farc grep --json --max 0 $gfZip "GF_NEEDLE") | ConvertFrom-Json
+    if (!$gfBad.ok -or $gfBad.files_failed -ne 1 -or $gfBad.files_scanned -ne 1 -or $gfBad.matches_found -ne 400) {
+        throw "ZIP grep did not report the corrupt entry: $($gfBad | ConvertTo-Json -Compress -Depth 2)"
+    }
+    Write-Host "  [PASS] ZIP grep reports undecodable entries (files_failed)" -ForegroundColor Green
+
     # 18h. Replay all binary fuzz crash reproducers in fuzz/crashes_regress/
     $fuzzRegDir = Join-Path $root 'fuzz\crashes_regress'
     if (Test-Path $fuzzRegDir) {
@@ -1003,7 +1027,7 @@ if (!$SkipTests) {
 
     Remove-Item -Recurse -Force $work
     $skipNote = if ($missingTools.Count) { " [$($missingTools -join ', ') not found - related interop checks were SKIPPED]" } else { '' }
-    Write-Host "ALL 54 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
+    Write-Host "ALL 55 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
 }
 
 # ==============================================================================

@@ -103,7 +103,8 @@ usage: `SKILL.md`.
 - Report errors via `farc_set_error` / `farc_err` (first error wins, shared buffer).
   Never write diagnostics with raw `fprintf(stderr, ...)`: in `--json` and `batch`
   modes stdout must be exactly one `{"ok":false,"error":...}` line and stderr must
-  stay at 0 bytes (verified behavior; `SKILL.md` documents the schemas).
+  stay at 0 bytes (verified behavior; `SKILL.md` documents the schemas). JSON that is
+  streamed while decoding must go through `farc_json_begin` / `farc_json_end`.
 - The 512 MB per-entry in-memory cap for `cat` / `grep` / `t` is intentional; real
   extraction stays file-backed and unlimited. Keep those paths consistent.
 - Version lives in `src/common.h` (`FARC_VERSION`) and is duplicated in the

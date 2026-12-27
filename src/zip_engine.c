@@ -1226,6 +1226,7 @@ typedef struct {
     size_t max_matches;
     volatile LONG64 next_idx;
     volatile LONG64 files_scanned;
+    volatile LONG64 files_failed;
     volatile LONG64 match_count;
     volatile LONG truncated;
     CRITICAL_SECTION out_cs;
@@ -1255,6 +1256,7 @@ static DWORD WINAPI zip_grep_worker(LPVOID arg) {
         bool valloc = false;
         if (zip_decompress_to_mem(ctx->zr, e, ld, zd, scratch, SCRATCH_BUF_SIZE,
                                   &buf, &valloc) != 0) {
+            InterlockedIncrement64(&ctx->files_failed);
             continue;
         }
         InterlockedIncrement64(&ctx->files_scanned);
@@ -1384,9 +1386,13 @@ int farc_zip_grep(const char *archive_path, const char *pattern, const farc_opts
 
     if (ctx.json_mode) {
         double dt_ms = (farc_now_sec() - t0) * 1000.0;
-        fprintf(stdout, "],\"matches_found\":%lld,\"files_scanned\":%lld,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
-                (long long)ctx.match_count, (long long)ctx.files_scanned,
+        fprintf(stdout, "],\"matches_found\":%lld,\"files_scanned\":%lld,\"files_failed\":%lld,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
+                (long long)ctx.match_count, (long long)ctx.files_scanned, (long long)ctx.files_failed,
                 farc_atomic_load_long(&ctx.truncated) ? "true" : "false", dt_ms);
+    } else if (ctx.files_failed > 0) {
+        fflush(stdout);
+        farc_err("farc: warning: %lld entries could not be read and were not searched\n",
+                 (long long)ctx.files_failed);
     }
 
     DeleteCriticalSection(&ctx.out_cs);
