@@ -765,6 +765,62 @@ if (!$SkipTests) {
     }
     Write-Host "  [PASS] ZIP grep reports undecodable entries (files_failed)" -ForegroundColor Green
 
+    # 18g3. Truncated / empty .zst must be rejected by t and x, with a message in both modes
+    $dmgSrc = "$work\dmg_src.log"
+    $sbDmg = New-Object Text.StringBuilder
+    for ($di = 1; $di -le 60000; $di++) { [void]$sbDmg.Append("row=$di v=$(($di * 7919) % 100003) payload`n") }
+    [IO.File]::WriteAllText($dmgSrc, $sbDmg.ToString(), [Text.UTF8Encoding]::new($false))
+    foreach ($ext in @('.zst', '.gz', '.tar.zst', '.zip')) {
+        & $farc a -q "$work\dmg_good$ext" $dmgSrc
+        if ($LASTEXITCODE -ne 0) { throw "farc $ext pack for damage tests failed" }
+    }
+    $gb = [IO.File]::ReadAllBytes("$work\dmg_good.zst")
+    foreach ($keep in @(0, 2, 7, [int]($gb.Length / 2), ($gb.Length - 6), ($gb.Length - 1))) {
+        $cut = "$work\cut_$keep.zst"
+        $cb = New-Object byte[] $keep
+        [Array]::Copy($gb, $cb, $keep)
+        [IO.File]::WriteAllBytes($cut, $cb)
+        $ErrorActionPreference = 'Continue'
+        $cutJson = (& $farc t --json $cut 2>$null | Out-String); $ecT = $LASTEXITCODE
+        $cutText = (& $farc t $cut 2>&1 | Out-String); $ecH = $LASTEXITCODE
+        & $farc x -q $cut -o "$work\cut_out" 2>&1 | Out-Null; $ecX = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($ecT -ne 1 -or $ecH -ne 1 -or $ecX -ne 1 -or ($cutJson | ConvertFrom-Json).ok -or $cutText -notmatch 'farc: ') {
+            throw "Truncated .zst ($keep bytes) not rejected: t=$ecT/$ecH x=$ecX json=$cutJson text=$cutText"
+        }
+        if (Test-Path "$work\cut_out\cut_$keep") { throw "Truncated .zst left partial output" }
+    }
+    # l/grep/cat --json on damaged archives: exactly one {"ok":false} line, nothing before it
+    foreach ($case in @(@('.zst', 'grep'), @('.zst', 'cat'), @('.gz', 'grep'), @('.gz', 'cat'), @('.tar.zst', 'grep'), @('.tar.zst', 'l'), @('.zip', 'cat'))) {
+        $ext = $case[0]; $op = $case[1]
+        $gb = [IO.File]::ReadAllBytes("$work\dmg_good$ext")
+        if ($ext -eq '.zip') { $gb[2000] = $gb[2000] -bxor 0xFF; $gb[2001] = $gb[2001] -bxor 0xFF }
+        else { $gb = [byte[]]$gb[0..([int]($gb.Length / 2))] }
+        $dmg = "$work\json_dmg$ext"
+        [IO.File]::WriteAllBytes($dmg, $gb)
+        $cargs = @($op, '--json', $dmg)
+        if ($op -eq 'grep') { $cargs += 'row' } elseif ($ext -eq '.zip') { $cargs += 'dmg_src.log' }
+        $ErrorActionPreference = 'Continue'
+        $jl = @(& $farc @cargs 2>$null); $ecJ = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($ecJ -ne 1 -or $jl.Count -ne 1 -or !$jl[0].StartsWith('{"ok":false,"error":') -or !($jl[0] | ConvertFrom-Json).error) {
+            throw "Damaged archive JSON contract broken: $($cargs -join ' ') exit=$ecJ lines=$($jl.Count)"
+        }
+    }
+    # Plain 'cat' must be byte-exact (no LF -> CRLF translation)
+    $binSrc = "$work\cat_bin.dat"
+    [IO.File]::WriteAllBytes($binSrc, [byte[]](@(0, 10, 13, 10, 26, 255, 10, 10) * 500))
+    foreach ($ext in @('.zst', '.gz', '.zip', '.tar.zst')) {
+        $catArc = "$work\cat_bin$ext"
+        & $farc a -q $catArc $binSrc
+        $entry = if ($ext -in '.zip', '.tar.zst') { 'cat_bin.dat' } else { '' }
+        cmd /c "`"$farc`" cat `"$catArc`" $entry > `"$work\cat_bin.out`""
+        if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$work\cat_bin.out").Hash -ne (Get-FileHash $binSrc).Hash) {
+            throw "farc cat on $ext is not byte-exact"
+        }
+    }
+    Write-Host "  [PASS] Truncated .zst rejected, single-line JSON errors on damaged archives, byte-exact cat" -ForegroundColor Green
+
     # 18h. Replay all binary fuzz crash reproducers in fuzz/crashes_regress/
     $fuzzRegDir = Join-Path $root 'fuzz\crashes_regress'
     if (Test-Path $fuzzRegDir) {
@@ -1027,7 +1083,7 @@ if (!$SkipTests) {
 
     Remove-Item -Recurse -Force $work
     $skipNote = if ($missingTools.Count) { " [$($missingTools -join ', ') not found - related interop checks were SKIPPED]" } else { '' }
-    Write-Host "ALL 55 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
+    Write-Host "ALL 56 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
 }
 
 # ==============================================================================
