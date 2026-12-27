@@ -989,6 +989,40 @@ if (!$SkipTests) {
     if ((Get-FileHash "$work\concat_ref").Hash -ne (Get-FileHash "$work\concat_out\concat").Hash) { throw "Concatenated .lz4 mismatch" }
     Write-Host "  [PASS] LZ4 frame: single-file .lz4, .tar.lz4, levels, cat/grep, concatenated frames, corruption & truncation detection (+ .zst), JSON errors, byte-exact cat" -ForegroundColor Green
 
+    # 19b3. Multi-threaded LZ4: every -t round-trips, and all -t >= 2 give identical archives
+    $mtRnd = [Random]::new(4711)
+    $mtLine = [Text.Encoding]::ASCII.GetBytes("2026-12-27 level=info module=lz4 msg=worker finished job ")
+    foreach ($mtSize in @(1048575, 1048576, 1572864, 9000001)) {
+        foreach ($kind in @('text', 'random')) {
+            $mtBuf = New-Object byte[] $mtSize
+            $mtRnd.NextBytes($mtBuf)
+            if ($kind -eq 'text') {
+                for ($mo = 0; $mo + 64 -le $mtSize; $mo += 64) { [Array]::Copy($mtLine, 0, $mtBuf, $mo, $mtLine.Length) }
+            }
+            $mtSrc = "$work\lz4mt.bin"
+            [IO.File]::WriteAllBytes($mtSrc, $mtBuf)
+            $mtWant = (Get-FileHash $mtSrc).Hash
+            foreach ($lvl in @(0, 9)) {
+                $mtRef = $null
+                foreach ($th in @(1, 2, 3, 16)) {
+                    $mtArc = "$work\lz4mt.bin.lz4"
+                    & $farc a -q -l $lvl -t $th $mtArc $mtSrc
+                    if ($LASTEXITCODE -ne 0) { throw "LZ4 -t $th -l $lvl pack failed ($kind, $mtSize)" }
+                    & $farc x -q $mtArc -o "$work\lz4mt_out"
+                    if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$work\lz4mt_out\lz4mt.bin").Hash -ne $mtWant) {
+                        throw "LZ4 -t $th -l $lvl roundtrip mismatch ($kind, $mtSize)"
+                    }
+                    if ($th -gt 1) {
+                        $mtHash = (Get-FileHash $mtArc).Hash
+                        if ($mtRef -and $mtHash -ne $mtRef) { throw "LZ4 output depends on -t $th ($kind, $mtSize, -l $lvl)" }
+                        $mtRef = $mtHash
+                    }
+                }
+            }
+        }
+    }
+    Write-Host "  [PASS] Multi-threaded LZ4: -t 1/2/3/16 round-trips, output independent of thread count" -ForegroundColor Green
+
     # 19c. Uncompressed streaming .tar + ustar magic auto-detect
     $rawTarArc = "$work\farc_raw.tar"
     & $farc a -q $rawTarArc $src
@@ -1148,7 +1182,7 @@ if (!$SkipTests) {
 
     Remove-Item -Recurse -Force $work
     $skipNote = if ($missingTools.Count) { " [$($missingTools -join ', ') not found - related interop checks were SKIPPED]" } else { '' }
-    Write-Host "ALL 55 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
+    Write-Host "ALL 56 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
 }
 
 # ==============================================================================
