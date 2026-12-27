@@ -2,7 +2,7 @@
 # Build the farc libFuzzer targets (ASan + UBSan + libFuzzer) on POSIX.
 #
 # farc's own sources and the Win32-on-POSIX shim are instrumented with
-# ASan + UBSan + coverage; the bundled third_party libs (libdeflate, zstd)
+# ASan + UBSan + coverage; the bundled third_party libs (libdeflate, zstd, lz4)
 # get ASan + coverage only (no UBSan) — the fuzz focus is farc's own code.
 #
 # Usage: ./build.sh            (objects into fuzz/build_obj, gitignored)
@@ -25,7 +25,7 @@ CAPP="-std=c11 -O1 -g $APPF -fno-omit-frame-pointer"
 CSHIM="-std=gnu11 -O1 -g $APPF -fno-omit-frame-pointer"
 CTP="-O1 -g $TPF -DNDEBUG -fno-omit-frame-pointer"
 
-INC="-I$here/shim -I$root/src -I$root/third_party/libdeflate -I$root/third_party/zstd/lib"
+INC="-I$here/shim -I$root/src -I$root/third_party/libdeflate -I$root/third_party/zstd/lib -I$root/third_party/lz4"
 
 # ---- farc's own code (the fuzz subject) ----
 for f in win_fs sha256 gz_stream zip_engine tarzst_engine; do
@@ -55,8 +55,13 @@ for f in "$root"/third_party/zstd/lib/common/*.c \
     $CC $CTP $ZDEFS $ZINC -c "$f" -o "$obj/zstd_$b.o"
 done
 
+# ---- third_party: lz4 (frame format, fast + HC) ----
+for f in lz4 lz4hc lz4frame xxhash; do
+    $CC $CTP -I"$root/third_party/lz4" -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
+done
+
 CORE="$obj/shim.o $obj/app_win_fs.o $obj/app_sha256.o $obj/app_gz_stream.o $obj/app_zip_engine.o $obj/app_tarzst_engine.o \
-$obj/ld_*.o $obj/zstd_*.o"
+$obj/ld_*.o $obj/zstd_*.o $obj/lz4_*.o"
 
 # ---- harnesses + seed generator ----
 HARNESS_F="-std=gnu11 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer $INC"

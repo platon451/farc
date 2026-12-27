@@ -25,6 +25,7 @@ crt=-mcrtdll=ucrt
 obj="$root/build/ucrt/obj"
 ld_a="$root/build/ucrt/libdeflate.a"
 zstd_a="$root/build/ucrt/libzstd.a"
+lz4_a="$root/build/ucrt/liblz4.a"
 out=${OUT:-$root/build/farc-ucrt.exe}
 
 rebuild=0
@@ -69,10 +70,12 @@ drain() {
 
 need_ld=0
 need_zstd=0
+need_lz4=0
 if [ "$rebuild" = 1 ] || [ ! -f "$ld_a" ]; then need_ld=1; fi
 if [ "$rebuild" = 1 ] || [ ! -f "$zstd_a" ]; then need_zstd=1; fi
+if [ "$rebuild" = 1 ] || [ ! -f "$lz4_a" ]; then need_lz4=1; fi
 
-echo "Compiling with -j$jobs (UCRT, codec libs: $([ "$need_ld" = 1 ] && echo rebuild || echo cached))..."
+echo "Compiling with -j$jobs (UCRT, codec libs: $([ "$need_ld" = 1 ] || [ "$need_zstd" = 1 ] || [ "$need_lz4" = 1 ] && echo rebuild || echo cached))..."
 
 # ---- libdeflate (farc-patched vendored copy) ----
 if [ "$need_ld" = 1 ]; then
@@ -105,24 +108,38 @@ if [ "$need_zstd" = 1 ]; then
     done
 fi
 
+# ---- lz4 (frame format, fast + HC levels) ----
+if [ "$need_lz4" = 1 ]; then
+    for f in lz4 lz4hc lz4frame xxhash; do
+        case $f in lz4) opt=-O3 ;; *) opt=-Os ;; esac
+        launch gcc $crt $opt -ffunction-sections -fdata-sections -DNDEBUG \
+            -I"$root/third_party/lz4" \
+            -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
+    done
+fi
+
 # ---- farc itself ----
 for f in win_fs sha256 gz_stream zip_engine tarzst_engine main; do
     case $f in gz_stream|sha256) opt=-O3 ;; *) opt=-Os ;; esac
     launch gcc $crt -std=c11 $opt -Wall -Wextra -DNDEBUG -ffunction-sections -fdata-sections \
         -I"$root/src" -I"$root/third_party/libdeflate" -I"$root/third_party/zstd/lib" \
+        -I"$root/third_party/lz4" \
         -c "$root/src/$f.c" -o "$obj/app_$f.o"
 done
 
 drain
 
-# ---- archive the codec objects (both ar calls concurrently) ----
+# ---- archive the codec objects (all ar calls concurrently) ----
 ar_rc=0
 pid_ld=""
 pid_zstd=""
+pid_lz4=""
 [ "$need_ld" = 1 ] && { rm -f "$ld_a"; ar rcs "$ld_a" "$obj"/ld_*.o & pid_ld=$!; }
 [ "$need_zstd" = 1 ] && { rm -f "$zstd_a"; ar rcs "$zstd_a" "$obj"/zstd_*.o & pid_zstd=$!; }
+[ "$need_lz4" = 1 ] && { rm -f "$lz4_a"; ar rcs "$lz4_a" "$obj"/lz4_*.o & pid_lz4=$!; }
 [ -z "$pid_ld" ] || wait "$pid_ld" || ar_rc=1
 [ -z "$pid_zstd" ] || wait "$pid_zstd" || ar_rc=1
+[ -z "$pid_lz4" ] || wait "$pid_lz4" || ar_rc=1
 [ "$ar_rc" = 0 ] || { echo "error: ar failed" >&2; exit 1; }
 
 # ---- link ----
@@ -130,7 +147,7 @@ echo "Linking $out..."
 gcc $crt -s -Wl,--gc-sections -Wl,--as-needed \
     "$obj"/app_win_fs.o "$obj"/app_sha256.o "$obj"/app_gz_stream.o \
     "$obj"/app_zip_engine.o "$obj"/app_tarzst_engine.o "$obj"/app_main.o \
-    "$ld_a" "$zstd_a" -lshell32 -o "$out"
+    "$ld_a" "$zstd_a" "$lz4_a" -lshell32 -o "$out"
 
 # Fail loudly if the CRT switch silently didn't take effect.
 if command -v objdump >/dev/null 2>&1; then

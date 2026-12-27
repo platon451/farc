@@ -54,6 +54,7 @@ New-Item -ItemType Directory -Force -Path $obj | Out-Null
 
 $libDeflateA = Join-Path $root 'build\libdeflate.a'
 $libZstdA    = Join-Path $root 'build\libzstd.a'
+$libLz4A     = Join-Path $root 'build\liblz4.a'
 
 if ($RebuildLibs -or !(Test-Path $libDeflateA)) {
     Write-Host "Building libdeflate.a (-O3 hot kernels)..."
@@ -107,6 +108,20 @@ if ($RebuildLibs -or !(Test-Path $libZstdA)) {
     if ($LASTEXITCODE -ne 0) { throw "ar failed for libzstd" }
 }
 
+if ($RebuildLibs -or !(Test-Path $libLz4A)) {
+    Write-Host "Building liblz4.a..."
+    for f in lz4 lz4hc lz4frame xxhash; do
+        $o = Join-Path $obj ("lz4_" + $f + ".o")
+        $opt = if ($f -eq 'lz4') { '-O3' } else { '-Os' }
+        & $gcc $opt -ffunction-sections -fdata-sections -DNDEBUG `
+            -I"$root\third_party\lz4" -c "$root\third_party\lz4\$f.c" -o $o
+        if ($LASTEXITCODE -ne 0) { throw "Failed compiling lz4\$f.c" }
+    done
+    if (Test-Path $libLz4A) { Remove-Item $libLz4A }
+    & $ar rcs $libLz4A @(Get-ChildItem (Join-Path $obj 'lz4_*.o') | Select-Object -ExpandProperty FullName)
+    if ($LASTEXITCODE -ne 0) { throw "ar failed for liblz4" }
+}
+
 Write-Host "Building farc.exe..."
 $appSrc = @(
     "$root\src\win_fs.c",
@@ -123,13 +138,14 @@ foreach ($f in $appSrc) {
     $opt = if ($base -in @('gz_stream', 'sha256')) { '-O3' } else { '-Os' }
     & $gcc -std=c11 $opt -Wall -Wextra -DNDEBUG -ffunction-sections -fdata-sections `
         -I"$root\src" -I"$root\third_party\libdeflate" -I"$root\third_party\zstd\lib" `
+        -I"$root\third_party\lz4" `
         -c $f -o $o
     if ($LASTEXITCODE -ne 0) { throw "Failed compiling $f" }
     $appObjs += $o
 }
 
 $exe = Join-Path $root 'farc.exe'
-& $gcc -s '-Wl,--gc-sections' '-Wl,--as-needed' @appObjs $libDeflateA $libZstdA -lshell32 -o $exe
+& $gcc -s '-Wl,--gc-sections' '-Wl,--as-needed' @appObjs $libDeflateA $libZstdA $libLz4A -lshell32 -o $exe
 if ($LASTEXITCODE -ne 0) { throw "Link failed" }
 
 $info = Get-Item $exe

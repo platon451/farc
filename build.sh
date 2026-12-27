@@ -11,6 +11,7 @@ rebuild=0
 obj="$root/build/obj"
 ld_a="$root/build/libdeflate.a"
 zstd_a="$root/build/libzstd.a"
+lz4_a="$root/build/liblz4.a"
 mkdir -p "$obj"
 
 # ---------- libdeflate (farc-patched vendored copy) ----------
@@ -50,13 +51,27 @@ if [ "$rebuild" = 1 ] || [ ! -f "$zstd_a" ]; then
     ar rcs "$zstd_a" "$obj"/zstd_*.o
 fi
 
+# ---------- lz4 (frame format, fast + HC levels) ----------
+if [ "$rebuild" = 1 ] || [ ! -f "$lz4_a" ]; then
+    echo "Building liblz4.a..."
+    for f in lz4 lz4hc lz4frame xxhash; do
+        case $f in lz4) opt=-O3 ;; *) opt=-Os ;; esac
+        gcc $opt -ffunction-sections -fdata-sections -DNDEBUG \
+            -I"$root/third_party/lz4" \
+            -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
+    done
+    rm -f "$lz4_a"
+    ar rcs "$lz4_a" "$obj"/lz4_*.o
+fi
+
 # ---------- farc.exe ----------
 echo "Building farc.exe..."
 for f in win_fs sha256 gz_stream zip_engine tarzst_engine main; do
     case $f in gz_stream|sha256) opt=-O3 ;; *) opt=-Os ;; esac
     gcc -std=c11 $opt -Wall -Wextra -DNDEBUG -ffunction-sections -fdata-sections \
         -I"$root/src" -I"$root/third_party/libdeflate" -I"$root/third_party/zstd/lib" \
+        -I"$root/third_party/lz4" \
         -c "$root/src/$f.c" -o "$obj/app_$f.o"
 done
-gcc -s -Wl,--gc-sections -Wl,--as-needed "$obj"/app_*.o "$ld_a" "$zstd_a" -lshell32 -o "$root/farc.exe"
+gcc -s -Wl,--gc-sections -Wl,--as-needed "$obj"/app_*.o "$ld_a" "$zstd_a" "$lz4_a" -lshell32 -o "$root/farc.exe"
 ls -l "$root/farc.exe"
