@@ -3,6 +3,8 @@
 #include "tarzst_engine.h"
 #include <shellapi.h>
 #include <ctype.h>
+#include <fcntl.h>
+#include <io.h>
 
 typedef enum {
     FMT_UNKNOWN = 0,
@@ -452,6 +454,11 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
         const char *archive = pos_args[0];
         farc_format fmt = detect_format_by_name(archive);
         if (fmt == FMT_UNKNOWN) fmt = detect_format_by_magic(archive);
+        /* Emit file bytes verbatim: text mode would turn every LF into CRLF */
+        if (!opts.json_mode) {
+            fflush(stdout);
+            _setmode(_fileno(stdout), _O_BINARY);
+        }
         if (fmt == FMT_ZST) {
             rc = farc_zst_cat_file(archive, &opts);
         } else if (fmt == FMT_GZ) {
@@ -498,6 +505,10 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
     }
 
 cleanup:
+    if (cmd == CMD_CAT) { /* batch mode keeps using stdout */
+        fflush(stdout);
+        _setmode(_fileno(stdout), _O_TEXT);
+    }
     free(pos_args);
     return rc == 0 ? 0 : 1;
 }
