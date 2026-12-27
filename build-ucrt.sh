@@ -111,7 +111,7 @@ fi
 # ---- lz4 (frame format, fast + HC levels) ----
 if [ "$need_lz4" = 1 ]; then
     for f in lz4 lz4hc lz4frame xxhash; do
-        case $f in lz4) opt=-O3 ;; *) opt=-Os ;; esac
+        case $f in lz4) opt=-O3 ;; lz4hc) opt=-O2 ;; *) opt=-Os ;; esac
         launch gcc $crt $opt -ffunction-sections -fdata-sections -DNDEBUG -DLZ4F_MULTITHREAD=1 \
             -I"$root/third_party/lz4" \
             -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
