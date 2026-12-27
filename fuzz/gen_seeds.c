@@ -107,6 +107,17 @@ int main(int argc, char **argv) {
     if (farc_zst_compress_file(apath, one.items[0].disk_path, &opts) != 0)
         fprintf(stderr, "seek zst seed failed\n");
 
+    opts.seekable = 0;
+    opts.level = 0;
+    snprintf(apath, sizeof(apath), "%s/seed.lz4", dir);
+    if (farc_lz4_compress_file(apath, one.items[0].disk_path, &opts) != 0)
+        fprintf(stderr, "lz4 seed failed\n");
+
+    opts.level = 9;
+    snprintf(apath, sizeof(apath), "%s/seed.tar.lz4", dir);
+    if (farc_tar_create_ex(apath, &fl, &opts, FARC_TAR_LZ4) != 0)
+        fprintf(stderr, "tar.lz4 seed failed\n");
+
     farc_file_list_free(&fl);
     farc_file_list_free(&one);
     printf("seeds written to %s\n", dir);

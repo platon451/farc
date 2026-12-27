@@ -68,13 +68,15 @@ HARNESS_F="-std=gnu11 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame
 $CC $HARNESS_F -c "$here/fuzz_zip_container.c"    -o "$obj/harness_zip.o"
 $CC $HARNESS_F -c "$here/fuzz_tarzst_container.c" -o "$obj/harness_tarzst.o"
 $CC $HARNESS_F -c "$here/fuzz_zst_seekable.c"     -o "$obj/harness_zst.o"
+$CC $HARNESS_F -c "$here/fuzz_lz4.c"              -o "$obj/harness_lz4.o"
 $CC $HARNESS_F -c "$here/fuzz_helpers.c"          -o "$obj/harness_helpers.o"
 $CC -std=c11 -O1 -g -fsanitize=address,undefined $INC -c "$here/gen_seeds.c" -o "$obj/gen_seeds.o"
 
 $CC $LINKF -o "$here/fuzz_zip"     "$obj/harness_zip.o"     $CORE -lpthread
 $CC $LINKF -o "$here/fuzz_tarzst"  "$obj/harness_tarzst.o"  $CORE -lpthread
 $CC $LINKF -o "$here/fuzz_zst"     "$obj/harness_zst.o"     $CORE -lpthread
+$CC $LINKF -o "$here/fuzz_lz4"     "$obj/harness_lz4.o"     $CORE -lpthread
 $CC $LINKF -o "$here/fuzz_helpers" "$obj/harness_helpers.o" $CORE -lpthread
 $CC -fsanitize=address,undefined -o "$here/gen_seeds" "$obj/gen_seeds.o" $CORE -lpthread
 
-echo "Built: fuzz_zip fuzz_tarzst fuzz_zst fuzz_helpers gen_seeds (in $here)"
+echo "Built: fuzz_zip fuzz_tarzst fuzz_zst fuzz_lz4 fuzz_helpers gen_seeds (in $here)"

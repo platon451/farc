@@ -20,6 +20,7 @@ fuzz/seeds/
 fuzz/fuzz_zip
 fuzz/fuzz_tarzst
 fuzz/fuzz_zst
+fuzz/fuzz_lz4
 fuzz/fuzz_helpers
 fuzz/gen_seeds
 fuzz/fuzz_*.log

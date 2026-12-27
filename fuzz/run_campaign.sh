@@ -4,7 +4,7 @@
 #
 # Usage: ./run_campaign.sh [seconds_per_target] [target ...]
 #   seconds_per_target  default 900 (15 min per target)
-#   targets             default: zip tarzst zst helpers
+#   targets             default: zip tarzst zst lz4 helpers
 #
 # Each target runs WORKERS libFuzzer instances in parallel (shared corpus,
 # per-instance artifact dir + log), targets sequentially — concurrent
@@ -20,7 +20,7 @@ cd "$here"
 
 SECS=${1:-900}
 shift 2>/dev/null || true
-TARGETS=${@:-"zip tarzst zst helpers"}
+TARGETS=${@:-"zip tarzst zst lz4 helpers"}
 
 WORKERS=${WORKERS:-$(( $(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc) / 2 ))}
 [ "$WORKERS" -ge 1 ] || WORKERS=1
@@ -40,6 +40,7 @@ max_len() {
         zip)     echo 65536 ;;
         tarzst)  echo 131072 ;;
         zst)     echo 65536 ;;
+        lz4)     echo 65536 ;;
         helpers) echo 16384 ;;
     esac
 }
@@ -54,6 +55,7 @@ seed_corpus() {
             zip)     case "$s" in *seed.zip) cp -n "$s" "corpus/$t/" 2>/dev/null || true ;; esac ;;
             tarzst)  case "$s" in *seed.tar.zst) cp -n "$s" "corpus/$t/" 2>/dev/null || true ;; esac ;;
             zst)     case "$s" in *seed.zst) cp -n "$s" "corpus/$t/" 2>/dev/null || true ;; esac ;;
+            lz4)     case "$s" in *.lz4) cp -n "$s" "corpus/$t/" 2>/dev/null || true ;; esac ;;
             helpers) ;;
         esac
     done
@@ -98,6 +100,7 @@ for f in crashes_regress/*; do
         zip-*)     replay ./fuzz_zip "$f" ;;
         tarzst-*)  replay ./fuzz_tarzst "$f" ;;
         zst-*)     replay ./fuzz_zst "$f" ;;
+        lz4-*)     replay ./fuzz_lz4 "$f" ;;
         helpers-*) replay ./fuzz_helpers "$f" ;;
         *) echo "SKIP (unknown target prefix): $f" ;;
     esac
@@ -108,6 +111,7 @@ for c in $(find crashes -type f 2>/dev/null); do
         */zip/*)     replay ./fuzz_zip "$c" ;;
         */tarzst/*)  replay ./fuzz_tarzst "$c" ;;
         */zst/*)     replay ./fuzz_zst "$c" ;;
+        */lz4/*)     replay ./fuzz_lz4 "$c" ;;
         */helpers/*) replay ./fuzz_helpers "$c" ;;
     esac
 done

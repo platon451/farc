@@ -82,7 +82,7 @@ CLI/JSON usage: `SKILL.md`.
   `sha256.c` — logic placed only in `main.c` is never fuzzed.
 - Every parser fix must ship a minimized reproducer in `fuzz/crashes_regress/`
   named `<target>-<desc>.<ext>`; the filename prefix picks the replay binary
-  (`zip-`, `tarzst-`, `zst-`, `helpers-`). `test_and_bench.ps1` replays these too.
+  (`zip-`, `tarzst-`, `zst-`, `lz4-`, `helpers-`). `test_and_bench.ps1` replays these too.
 - `third_party/` is treated as trusted upstream (libdeflate, zstd, lz4): crashes
   whose top frame is there are out of scope unless farc passed bad bounds.
 - `third_party/lz4` is vendored from the lz4 `dev` branch (see its `UPSTREAM`

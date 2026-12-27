@@ -18,7 +18,7 @@ mappings.
 ## Build & run
 
 ```sh
-fuzz/build.sh                  # builds fuzz_zip fuzz_tarzst fuzz_zst fuzz_helpers gen_seeds
+fuzz/build.sh                  # builds fuzz_zip fuzz_tarzst fuzz_zst fuzz_lz4 fuzz_helpers gen_seeds
 fuzz/run_campaign.sh 900       # ~15 min per target, then regression replay
 ```
 
@@ -33,6 +33,7 @@ Ubuntu); POSIX host. Objects/corpora land in `build_obj/`, `corpus/`,
 | `fuzz_zip` | raw ZIP container bytes | `farc_zip_list/cat/grep/extract(test_only)`: EOCD backward scan, ZIP64 locator/EOCD, central-directory parse + ZIP64 extra fields, LFH bounds, CRC32 checks, path sanitize + extraction logic |
 | `fuzz_tarzst` | raw TAR bytes (harness wraps them in a real zstd frame) | TAR header + checksum verify, octal fields, PAX `x`/`g` records, GNU longname `L`, entry padding, sanitize, cat/grep/extract logic |
 | `fuzz_zst` | raw `.zst` file bytes (seeds: farc-made monolithic + `--seekable`) | farc's own Seekable-Zstd table parser (skippable `0x184D2A5E` / `0x8F92EAB1`), parallel frame pre-decoder ring (`threads=2`), streaming fallback, `.zst` cat/grep `--lines` slicing |
+| `fuzz_lz4` | raw `.lz4` file bytes (seeds: farc-made `.lz4` + `.tar.lz4`) | LZ4 frame reader loop (frame boundaries, concatenated/truncated frames), `.lz4` cat/grep/test and `.tar.lz4` list/test |
 | `fuzz_helpers` | raw bytes | property/oracle tests: `farc_sanitize_arc_path` (output must be a safe relative archive path), `farc_glob_match` vs DP reference, `farc_memmem_ci` vs naive reference, `farc_crc32_combine` vs `crc32(A‖B)`, `farc_json_print_str_n` escaping, `farc_emit_cat_output` line slicing, `farc_join_path` |
 
 `gen_seeds` builds the seed archives **with farc's own create APIs** (under
