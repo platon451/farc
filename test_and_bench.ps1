@@ -14,6 +14,21 @@ $bsdtar = 'C:\Windows\System32\tar.exe'
 
 if (!(Test-Path $farc)) { throw "farc.exe not found! Run build.ps1 first." }
 
+# Optional interop tools: individual tests are skipped when a tool is missing,
+# so the suite still validates farc itself on machines without 7-Zip/WinRAR.
+$have7z     = Test-Path $sevenz
+$haveRar    = Test-Path $rar
+$haveWinrar = Test-Path $winrar
+$haveBsdtar = Test-Path $bsdtar
+$missingTools = @()
+if (!$have7z)     { $missingTools += '7-Zip' }
+if (!$haveRar)    { $missingTools += 'Rar.exe' }
+if (!$haveWinrar) { $missingTools += 'WinRAR.exe' }
+if (!$haveBsdtar) { $missingTools += 'tar.exe' }
+function Write-Skip([string]$Label, [string]$Tool) {
+    Write-Host "  [SKIP] $Label ($Tool not found)" -ForegroundColor Yellow
+}
+
 function Get-TreeHashMap([string]$Dir) {
     $base = (Resolve-Path $Dir).Path.TrimEnd('\')
     $map = @{}
@@ -70,6 +85,9 @@ if (!$SkipTests) {
     Write-Host " PART 1: CORRECTNESS, EDGE-CASE & INTEROP TEST SUITE" -ForegroundColor Cyan
     Write-Host "============================================================" -ForegroundColor Cyan
 
+    if ($missingTools.Count) {
+        Write-Host "  [INFO] Optional interop tools missing: $($missingTools -join ', ') - affected tests will be SKIPPED" -ForegroundColor Yellow
+    }
     $work = Join-Path $root 'test_work'
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }
     New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -120,35 +138,43 @@ if (!$SkipTests) {
     Assert-TreeEqual $src "$work\out_farc_zip\corpus" "farc ZIP Deflate -> farc extract"
 
     # 2. Interop: farc ZIP verified & extracted by 7-Zip!
-    & $sevenz t $z1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "7z t failed on farc ZIP!" }
-    & $sevenz x -y -o"$work\out_7z_from_farc" $z1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "7z x failed on farc ZIP!" }
-    Assert-TreeEqual $src "$work\out_7z_from_farc\corpus" "farc ZIP -> 7-Zip test & extract"
+    if ($have7z) {
+        & $sevenz t $z1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7z t failed on farc ZIP!" }
+        & $sevenz x -y -o"$work\out_7z_from_farc" $z1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7z x failed on farc ZIP!" }
+        Assert-TreeEqual $src "$work\out_7z_from_farc\corpus" "farc ZIP -> 7-Zip test & extract"
+    } else { Write-Skip "farc ZIP -> 7-Zip test & extract" '7-Zip' }
 
     # 3. Interop: farc ZIP verified & extracted by WinRAR + Windows .NET Expand-Archive!
-    if ((Invoke-WinRAR @('t', '-ibck', '-inul', $z1)) -ne 0) { throw "WinRAR.exe t failed on farc ZIP!" }
-    New-Item -ItemType Directory -Force -Path "$work\out_winrar_from_farc" | Out-Null
-    if ((Invoke-WinRAR @('x', '-y', '-ibck', '-inul', $z1, "$work\out_winrar_from_farc\")) -ne 0) { throw "WinRAR.exe x failed on farc ZIP!" }
-    Assert-TreeEqual $src "$work\out_winrar_from_farc\corpus" "farc ZIP -> WinRAR 7.23 test & extract"
+    if ($haveWinrar) {
+        if ((Invoke-WinRAR @('t', '-ibck', '-inul', $z1)) -ne 0) { throw "WinRAR.exe t failed on farc ZIP!" }
+        New-Item -ItemType Directory -Force -Path "$work\out_winrar_from_farc" | Out-Null
+        if ((Invoke-WinRAR @('x', '-y', '-ibck', '-inul', $z1, "$work\out_winrar_from_farc\")) -ne 0) { throw "WinRAR.exe x failed on farc ZIP!" }
+        Assert-TreeEqual $src "$work\out_winrar_from_farc\corpus" "farc ZIP -> WinRAR 7.23 test & extract"
+    } else { Write-Skip "farc ZIP -> WinRAR 7.23 test & extract" 'WinRAR.exe' }
 
     Expand-Archive -Path $z1 -DestinationPath "$work\out_dotnet_from_farc" -Force
     Assert-TreeEqual $src "$work\out_dotnet_from_farc\corpus" "farc ZIP -> PowerShell/.NET Expand-Archive"
 
     # 4. Interop: 7-Zip creates ZIP -> farc extracts!
-    $z7 = "$work\sevenz_created.zip"
-    & $sevenz a -tzip $z7 $src | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "7z a zip failed" }
-    & $farc x -q $z7 -o "$work\out_farc_from_7z"
-    if ($LASTEXITCODE -ne 0) { throw "farc x failed on 7z ZIP!" }
-    Assert-TreeEqual $src "$work\out_farc_from_7z\corpus" "7-Zip ZIP -> farc extract"
+    if ($have7z) {
+        $z7 = "$work\sevenz_created.zip"
+        & $sevenz a -tzip $z7 $src | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7z a zip failed" }
+        & $farc x -q $z7 -o "$work\out_farc_from_7z"
+        if ($LASTEXITCODE -ne 0) { throw "farc x failed on 7z ZIP!" }
+        Assert-TreeEqual $src "$work\out_farc_from_7z\corpus" "7-Zip ZIP -> farc extract"
+    } else { Write-Skip "7-Zip ZIP -> farc extract" '7-Zip' }
 
     # 5. Interop: WinRAR creates ZIP -> farc extracts!
-    $zw = "$work\winrar_created.zip"
-    if ((Invoke-WinRAR @('a', '-afzip', '-r', '-ibck', '-inul', $zw, 'corpus') $work) -ne 0) { throw "WinRAR a -afzip failed" }
-    & $farc x -q $zw -o "$work\out_farc_from_winrar"
-    if ($LASTEXITCODE -ne 0) { throw "farc x failed on WinRAR ZIP!" }
-    Assert-TreeEqual $src "$work\out_farc_from_winrar\corpus" "WinRAR ZIP -> farc extract"
+    if ($haveWinrar) {
+        $zw = "$work\winrar_created.zip"
+        if ((Invoke-WinRAR @('a', '-afzip', '-r', '-ibck', '-inul', $zw, 'corpus') $work) -ne 0) { throw "WinRAR a -afzip failed" }
+        & $farc x -q $zw -o "$work\out_farc_from_winrar"
+        if ($LASTEXITCODE -ne 0) { throw "farc x failed on WinRAR ZIP!" }
+        Assert-TreeEqual $src "$work\out_farc_from_winrar\corpus" "WinRAR ZIP -> farc extract"
+    } else { Write-Skip "WinRAR ZIP -> farc extract" 'WinRAR.exe' }
 
     # 6. farc ZIP with Zstd (method 93) -> farc test & extract + check WinRAR & 7-Zip
     $zz = "$work\farc_zstd.zip"
@@ -159,11 +185,13 @@ if (!$SkipTests) {
     & $farc x -q $zz -o "$work\out_farc_zstd_zip"
     if ($LASTEXITCODE -ne 0) { throw "farc x zstd-zip failed" }
     Assert-TreeEqual $src "$work\out_farc_zstd_zip\corpus" "farc ZIP (method 93 Zstd) -> farc extract"
-    if ((Invoke-WinRAR @('t', '-ibck', '-inul', $zz)) -eq 0) {
-        Write-Host "  [PASS] farc ZIP (method 93 Zstd) -> WinRAR 7.23 integrity check" -ForegroundColor Green
-    } else {
-        Write-Host "  [INFO] WinRAR did not accept ZIP method 93 (Zstd)" -ForegroundColor Yellow
-    }
+    if ($haveWinrar) {
+        if ((Invoke-WinRAR @('t', '-ibck', '-inul', $zz)) -eq 0) {
+            Write-Host "  [PASS] farc ZIP (method 93 Zstd) -> WinRAR 7.23 integrity check" -ForegroundColor Green
+        } else {
+            Write-Host "  [INFO] WinRAR did not accept ZIP method 93 (Zstd)" -ForegroundColor Yellow
+        }
+    } else { Write-Skip "farc ZIP (method 93 Zstd) -> WinRAR 7.23 integrity check" 'WinRAR.exe' }
 
     # 7. farc .tar.zst -> farc test & extract + Windows tar.exe + 7-Zip + WinRAR interop
     $tz = "$work\farc_archive.tar.zst"
@@ -175,16 +203,20 @@ if (!$SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "farc x tar.zst failed" }
     Assert-TreeEqual $src "$work\out_farc_tarzst\corpus" "farc TAR.ZST -> farc extract"
 
-    New-Item -ItemType Directory -Force -Path "$work\out_bsdtar_from_farc" | Out-Null
-    & $bsdtar -xf $tz -C "$work\out_bsdtar_from_farc" 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        Assert-TreeEqual $src "$work\out_bsdtar_from_farc\corpus" "farc TAR.ZST -> Windows tar.exe extract"
-    } else {
-        Write-Host "  [INFO] Windows bsdtar exited $LASTEXITCODE on .tar.zst" -ForegroundColor Yellow
-    }
-    if ((Invoke-WinRAR @('t', '-ibck', '-inul', $tz)) -eq 0) {
-        Write-Host "  [PASS] farc TAR.ZST -> WinRAR 7.23 integrity check" -ForegroundColor Green
-    }
+    if ($haveBsdtar) {
+        New-Item -ItemType Directory -Force -Path "$work\out_bsdtar_from_farc" | Out-Null
+        & $bsdtar -xf $tz -C "$work\out_bsdtar_from_farc" 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            Assert-TreeEqual $src "$work\out_bsdtar_from_farc\corpus" "farc TAR.ZST -> Windows tar.exe extract"
+        } else {
+            Write-Host "  [INFO] Windows bsdtar exited $LASTEXITCODE on .tar.zst" -ForegroundColor Yellow
+        }
+    } else { Write-Skip "farc TAR.ZST -> Windows tar.exe extract" 'tar.exe' }
+    if ($haveWinrar) {
+        if ((Invoke-WinRAR @('t', '-ibck', '-inul', $tz)) -eq 0) {
+            Write-Host "  [PASS] farc TAR.ZST -> WinRAR 7.23 integrity check" -ForegroundColor Green
+        }
+    } else { Write-Skip "farc TAR.ZST -> WinRAR 7.23 integrity check" 'WinRAR.exe' }
 
     # 8. Single-file .zst roundtrip
     $sf = "$src\big_parallel_12mb.jsonl"
@@ -294,13 +326,17 @@ if (!$SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "farc x seekable tar.zst failed" }
     Assert-TreeEqual $src "$work\out_seek_farc\corpus" "farc Seekable TAR.ZST -> parallel farc extract"
 
-    New-Item -ItemType Directory -Force -Path "$work\out_seek_bsdtar" | Out-Null
-    & $bsdtar -xf $stz -C "$work\out_seek_bsdtar"
-    if ($LASTEXITCODE -ne 0) { throw "Windows tar.exe failed on Seekable TAR.ZST!" }
-    Assert-TreeEqual $src "$work\out_seek_bsdtar\corpus" "farc Seekable TAR.ZST -> Windows tar.exe extract"
+    if ($haveBsdtar) {
+        New-Item -ItemType Directory -Force -Path "$work\out_seek_bsdtar" | Out-Null
+        & $bsdtar -xf $stz -C "$work\out_seek_bsdtar"
+        if ($LASTEXITCODE -ne 0) { throw "Windows tar.exe failed on Seekable TAR.ZST!" }
+        Assert-TreeEqual $src "$work\out_seek_bsdtar\corpus" "farc Seekable TAR.ZST -> Windows tar.exe extract"
+    } else { Write-Skip "farc Seekable TAR.ZST -> Windows tar.exe extract" 'tar.exe' }
 
-    if ((Invoke-WinRAR @('t', '-ibck', '-inul', $stz)) -ne 0) { throw "WinRAR failed on Seekable TAR.ZST!" }
-    Write-Host "  [PASS] farc Seekable TAR.ZST -> WinRAR 7.23 integrity check" -ForegroundColor Green
+    if ($haveWinrar) {
+        if ((Invoke-WinRAR @('t', '-ibck', '-inul', $stz)) -ne 0) { throw "WinRAR failed on Seekable TAR.ZST!" }
+        Write-Host "  [PASS] farc Seekable TAR.ZST -> WinRAR 7.23 integrity check" -ForegroundColor Green
+    } else { Write-Skip "farc Seekable TAR.ZST -> WinRAR 7.23 integrity check" 'WinRAR.exe' }
 
     $szsf = "$work\big_seek.jsonl.zst"
     & $farc a -q --seekable $szsf $sf
@@ -739,18 +775,22 @@ if (!$SkipTests) {
     $tgzExtF = "$work\ext_tgz_farc"
     & $farc x -q -t 8 $tgzArc -o $tgzExtF
     Assert-TreeEqual $src "$tgzExtF\corpus" "farc .tar.gz -> farc extract"
-    $tgzExtTar = "$work\ext_tgz_bsdtar"
-    New-Item -ItemType Directory -Force -Path $tgzExtTar | Out-Null
-    & $bsdtar -xzf $tgzArc -C $tgzExtTar
-    if ($LASTEXITCODE -ne 0) { throw "Windows tar.exe failed on farc .tar.gz" }
-    Assert-TreeEqual $src "$tgzExtTar\corpus" "farc .tar.gz -> Windows tar.exe extract"
-    & $sevenz t $tgzArc | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "7-Zip failed integrity check on farc .tar.gz" }
-    $bsdtarTgz = "$work\bsdtar_made.tgz"
-    & $bsdtar -czf $bsdtarTgz -C $work corpus
-    $tgzExtFromTar = "$work\ext_tgz_from_bsdtar"
-    & $farc x -q $bsdtarTgz -o $tgzExtFromTar
-    Assert-TreeEqual $src "$tgzExtFromTar\corpus" "Windows tar.exe .tgz -> farc extract"
+    if ($haveBsdtar) {
+        $tgzExtTar = "$work\ext_tgz_bsdtar"
+        New-Item -ItemType Directory -Force -Path $tgzExtTar | Out-Null
+        & $bsdtar -xzf $tgzArc -C $tgzExtTar
+        if ($LASTEXITCODE -ne 0) { throw "Windows tar.exe failed on farc .tar.gz" }
+        Assert-TreeEqual $src "$tgzExtTar\corpus" "farc .tar.gz -> Windows tar.exe extract"
+        $bsdtarTgz = "$work\bsdtar_made.tgz"
+        & $bsdtar -czf $bsdtarTgz -C $work corpus
+        $tgzExtFromTar = "$work\ext_tgz_from_bsdtar"
+        & $farc x -q $bsdtarTgz -o $tgzExtFromTar
+        Assert-TreeEqual $src "$tgzExtFromTar\corpus" "Windows tar.exe .tgz -> farc extract"
+    } else { Write-Skip ".tar.gz <-> Windows tar.exe interop" 'tar.exe' }
+    if ($have7z) {
+        & $sevenz t $tgzArc | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7-Zip failed integrity check on farc .tar.gz" }
+    } else { Write-Skip "farc .tar.gz -> 7-Zip integrity check" '7-Zip' }
     # Corrupt 1 byte inside .tar.gz -> rejected with informative JSON error
     $badTgz = "$work\corrupt.tar.gz"
     $tb = [IO.File]::ReadAllBytes($tgzArc)
@@ -776,8 +816,10 @@ if (!$SkipTests) {
     $gzArc = "$work\gz_big.log.gz"
     & $farc a -q -t 8 $gzArc $gzSrc
     if ($LASTEXITCODE -ne 0) { throw "farc single-file .gz pack failed" }
-    & $sevenz t $gzArc | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "7-Zip failed on farc parallel .gz" }
+    if ($have7z) {
+        & $sevenz t $gzArc | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "7-Zip failed on farc parallel .gz" }
+    } else { Write-Skip "farc .gz -> 7-Zip integrity check" '7-Zip' }
     $gzOutDir = "$work\gz_out"
     & $farc x -q $gzArc -o $gzOutDir
     if ((Get-FileHash $gzSrc -Algorithm SHA256).Hash -ne (Get-FileHash "$gzOutDir\gz_big.log" -Algorithm SHA256).Hash) {
@@ -958,7 +1000,8 @@ if (!$SkipTests) {
     Write-Host "  [PASS] 'farc batch' NDJSON single-process mode (6 mixed cmds, 0-byte stderr under EAP=Stop)" -ForegroundColor Green
 
     Remove-Item -Recurse -Force $work
-    Write-Host "ALL 54 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!" -ForegroundColor Green
+    $skipNote = if ($missingTools.Count) { " [$($missingTools -join ', ') not found - related interop checks were SKIPPED]" } else { '' }
+    Write-Host "ALL 54 CORRECTNESS, SECURITY, HARDENING, FORMAT, BATCH & INTEROP TESTS PASSED!$skipNote" -ForegroundColor Green
 }
 
 # ==============================================================================
@@ -972,17 +1015,28 @@ if (!$SkipBench) {
     # Binary size comparison
     Write-Host "`n--- 1. Binary Size Comparison ---" -ForegroundColor Yellow
     $farcSz   = (Get-Item $farc).Length
-    $sz7Cli   = (Get-Item $sevenz).Length + (Get-Item 'C:\Program Files\7-Zip\7z.dll').Length
-    $sz7Gui   = $sz7Cli + (Get-Item 'C:\Program Files\7-Zip\7zFM.exe').Length
-    $szRar    = (Get-Item $rar).Length
-    $szWinrar = (Get-Item $winrar).Length
-    @(
-        [PSCustomObject]@{ Tool = 'farc.exe (ZIP+Zstd, 0 DLLs)'; Bytes = $farcSz;   KB = [math]::Round($farcSz/1024,1);   RatioVsFarc = '1.00x' }
-        [PSCustomObject]@{ Tool = 'Rar.exe (WinRAR CLI)';        Bytes = $szRar;    KB = [math]::Round($szRar/1024,1);    RatioVsFarc = ("{0:F2}x" -f ($szRar/$farcSz)) }
-        [PSCustomObject]@{ Tool = '7z.exe + 7z.dll (CLI)';       Bytes = $sz7Cli;   KB = [math]::Round($sz7Cli/1024,1);   RatioVsFarc = ("{0:F2}x" -f ($sz7Cli/$farcSz)) }
-        [PSCustomObject]@{ Tool = 'WinRAR.exe (GUI)';            Bytes = $szWinrar; KB = [math]::Round($szWinrar/1024,1); RatioVsFarc = ("{0:F2}x" -f ($szWinrar/$farcSz)) }
-        [PSCustomObject]@{ Tool = '7-Zip CLI+GUI (7zFM+dll)';    Bytes = $sz7Gui;   KB = [math]::Round($sz7Gui/1024,1);   RatioVsFarc = ("{0:F2}x" -f ($sz7Gui/$farcSz)) }
-    ) | Format-Table -AutoSize
+    $sizeRows = @(
+        [PSCustomObject]@{ Tool = 'farc.exe (ZIP+Zstd, 0 DLLs)'; Bytes = $farcSz; KB = [math]::Round($farcSz/1024,1); RatioVsFarc = '1.00x' }
+    )
+    if ($haveRar) {
+        $szRar = (Get-Item $rar).Length
+        $sizeRows += [PSCustomObject]@{ Tool = 'Rar.exe (WinRAR CLI)'; Bytes = $szRar; KB = [math]::Round($szRar/1024,1); RatioVsFarc = ("{0:F2}x" -f ($szRar/$farcSz)) }
+    }
+    $sevenzDll = 'C:\Program Files\7-Zip\7z.dll'
+    $sevenzGui = 'C:\Program Files\7-Zip\7zFM.exe'
+    if ($have7z -and (Test-Path $sevenzDll)) {
+        $sz7Cli = (Get-Item $sevenz).Length + (Get-Item $sevenzDll).Length
+        $sizeRows += [PSCustomObject]@{ Tool = '7z.exe + 7z.dll (CLI)'; Bytes = $sz7Cli; KB = [math]::Round($sz7Cli/1024,1); RatioVsFarc = ("{0:F2}x" -f ($sz7Cli/$farcSz)) }
+        if (Test-Path $sevenzGui) {
+            $sz7Gui = $sz7Cli + (Get-Item $sevenzGui).Length
+            $sizeRows += [PSCustomObject]@{ Tool = '7-Zip CLI+GUI (7zFM+dll)'; Bytes = $sz7Gui; KB = [math]::Round($sz7Gui/1024,1); RatioVsFarc = ("{0:F2}x" -f ($sz7Gui/$farcSz)) }
+        }
+    }
+    if ($haveWinrar) {
+        $szWinrar = (Get-Item $winrar).Length
+        $sizeRows += [PSCustomObject]@{ Tool = 'WinRAR.exe (GUI)'; Bytes = $szWinrar; KB = [math]::Round($szWinrar/1024,1); RatioVsFarc = ("{0:F2}x" -f ($szWinrar/$farcSz)) }
+    }
+    $sizeRows | Format-Table -AutoSize
 
     # Prepare 3 realistic benchmark datasets
     $broot = Join-Path $root 'bench_work'
@@ -1150,6 +1204,17 @@ if (!$SkipBench) {
             }
         )
 
+        # Skip benchmark rows whose external tool is missing.
+        $cases = $cases | Where-Object {
+            switch -Wildcard ($_.Label) {
+                '7-Zip*'       { $have7z }
+                'WinRAR .zip*' { $haveWinrar }
+                'WinRAR .rar*' { $haveRar }
+                'Win tar.exe*' { $haveBsdtar }
+                default        { $true }
+            }
+        }
+
         $results = @()
         foreach ($c in $cases) {
             # Median of $Runs runs for statistically clean timings
@@ -1204,13 +1269,16 @@ if (!$SkipBench) {
 
     $tGrepZip = Measure-Cmd { & $farc grep --json --max 20 $srcZip "ZSTD_compressStream2" | Out-Null }
     $tGrepTz  = Measure-Cmd { & $farc grep --json --max 20 $srcSeek "ZSTD_compressStream2" | Out-Null }
-    $tUnpk7zSearch = Measure-Cmd {
-        $tmpU = "$aiDir\u7z"
-        if (Test-Path $tmpU) { Remove-Item -Recurse -Force $tmpU }
-        & $sevenz x -y -o"$tmpU" $srcZip | Out-Null
-        Select-String -Path "$tmpU\**\*" -SimpleMatch "ZSTD_compressStream2" -ErrorAction SilentlyContinue | Select-Object -First 20 | Out-Null
-        Remove-Item -Recurse -Force $tmpU
-    }
+    $tUnpk7zSearch = $null
+    if ($have7z) {
+        $tUnpk7zSearch = Measure-Cmd {
+            $tmpU = "$aiDir\u7z"
+            if (Test-Path $tmpU) { Remove-Item -Recurse -Force $tmpU }
+            & $sevenz x -y -o"$tmpU" $srcZip | Out-Null
+            Select-String -Path "$tmpU\**\*" -SimpleMatch "ZSTD_compressStream2" -ErrorAction SilentlyContinue | Select-Object -First 20 | Out-Null
+            Remove-Item -Recurse -Force $tmpU
+        }
+    } else { Write-Skip "Traditional: 7z unpack + Select-String" '7-Zip' }
     $tCatZip   = Measure-Cmd { & $farc cat --lines 1:50 --json $srcZip "ds_src_tree/module_5/zstd_compress.c" | Out-Null }
     $tTestSeek = Measure-Cmd { & $farc t -q $bigZst }
     $tGrepBig  = Measure-Cmd { & $farc grep --json --max 10 $bigZst "ZSTD_compressStream2" | Out-Null }
@@ -1218,11 +1286,11 @@ if (!$SkipBench) {
     @(
         [PSCustomObject]@{ Task = 'farc grep --json (36MB ZIP, 1250 files, 0 disk)';        'Time (s)' = [math]::Round($tGrepZip, 3);      'Throughput' = ("{0:F0} MB/s" -f (($dsASize/1MB)/$tGrepZip)) }
         [PSCustomObject]@{ Task = 'farc grep --json (36MB Seekable TAR.ZST, 0 disk)';       'Time (s)' = [math]::Round($tGrepTz, 3);       'Throughput' = ("{0:F0} MB/s" -f (($dsASize/1MB)/$tGrepTz)) }
-        [PSCustomObject]@{ Task = 'Traditional: 7z unpack + Select-String (36MB disk I/O)'; 'Time (s)' = [math]::Round($tUnpk7zSearch, 3); 'Throughput' = ("{0:F0} MB/s" -f (($dsASize/1MB)/$tUnpk7zSearch)) }
+        $(if ($null -ne $tUnpk7zSearch) { [PSCustomObject]@{ Task = 'Traditional: 7z unpack + Select-String (36MB disk I/O)'; 'Time (s)' = [math]::Round($tUnpk7zSearch, 3); 'Throughput' = ("{0:F0} MB/s" -f (($dsASize/1MB)/$tUnpk7zSearch)) } })
         [PSCustomObject]@{ Task = 'farc cat --lines 1:50 --json (1 file from 36MB ZIP)';    'Time (s)' = [math]::Round($tCatZip, 3);       'Throughput' = 'O(1) instant' }
         [PSCustomObject]@{ Task = 'farc t (100MB Seekable .ZST, 4-core parallel verify)';   'Time (s)' = [math]::Round($tTestSeek, 3);     'Throughput' = ("{0:F0} MB/s" -f (($dsB2Size/1MB)/$tTestSeek)) }
         [PSCustomObject]@{ Task = 'farc grep --json (100MB Seekable .ZST, 0 disk)';         'Time (s)' = [math]::Round($tGrepBig, 3);      'Throughput' = ("{0:F0} MB/s" -f (($dsB2Size/1MB)/$tGrepBig)) }
-    ) | Format-Table -AutoSize
+    ) | Where-Object { $null -ne $_ } | Format-Table -AutoSize
 
     Remove-Item -Recurse -Force $broot
 }

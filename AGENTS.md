@@ -54,12 +54,12 @@ usage: `SKILL.md`.
 - `powershell -ExecutionPolicy Bypass -File .\test_and_bench.ps1 -SkipBench` is the
   correctness/interop/security/fuzz-regression suite; `-Runs N` (or no flags) adds
   the long head-to-head benchmark suite.
-- `farc.exe` must be built first, and the suite hardcodes external tools with **no
-  availability check**: `C:\Program Files\7-Zip\7z.exe`,
+- `farc.exe` must be built first. External interop tools are used at fixed
+  paths: `C:\Program Files\7-Zip\7z.exe`,
   `C:\Program Files\WinRAR\{Rar,WinRAR}.exe`, and `C:\Windows\System32\tar.exe`.
-  Without them it aborts mid-run (e.g. `Start-Process ... cannot find the file`)
-  rather than skipping — with WinRAR missing it dies after ~2 tests. Check the
-  paths before trusting a "green" partial run.
+  Missing tools now skip just their own checks (`[SKIP]` lines) instead of
+  aborting, so a run without WinRAR still exercises all farc-only tests; the
+  final banner reports which tools were missing.
 - It is one monolithic PowerShell script with no per-test filter; for a focused
   check, drive `farc.exe` directly instead.
 - It regenerates a fixture corpus in `test_work/` (deleted at start/end) and compares
