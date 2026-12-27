@@ -6,6 +6,7 @@
 typedef enum {
     FARC_TAR_ZSTD = 0,
     FARC_TAR_GZIP,
+    FARC_TAR_LZ4,
     FARC_TAR_RAW
 } farc_tar_codec;
 
@@ -35,5 +36,10 @@ int farc_gz_compress_file(const char *archive_path, const char *input_path, cons
 int farc_gz_decompress_file(const char *archive_path, const char *out_dir, const farc_opts *opts, bool test_only);
 int farc_gz_cat_file(const char *archive_path, const farc_opts *opts);
 int farc_gz_grep_file(const char *archive_path, const char *pattern, const farc_opts *opts);
+
+int farc_lz4_compress_file(const char *archive_path, const char *input_path, const farc_opts *opts);
+int farc_lz4_decompress_file(const char *archive_path, const char *out_dir, const farc_opts *opts, bool test_only);
+int farc_lz4_cat_file(const char *archive_path, const farc_opts *opts);
+int farc_lz4_grep_file(const char *archive_path, const char *pattern, const farc_opts *opts);
 
 #endif /* FARC_TARZST_ENGINE_H */

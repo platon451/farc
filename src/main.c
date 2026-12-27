@@ -11,6 +11,8 @@ typedef enum {
     FMT_ZST,
     FMT_TARGZ,
     FMT_GZ,
+    FMT_TARLZ4,
+    FMT_LZ4,
     FMT_TAR
 } farc_format;
 
@@ -26,6 +28,8 @@ static farc_format detect_format_by_name(const char *path) {
     if (ends_with_ci(path, ".zst")) return FMT_ZST;
     if (ends_with_ci(path, ".tar.gz") || ends_with_ci(path, ".tgz")) return FMT_TARGZ;
     if (ends_with_ci(path, ".gz")) return FMT_GZ;
+    if (ends_with_ci(path, ".tar.lz4") || ends_with_ci(path, ".tlz4")) return FMT_TARLZ4;
+    if (ends_with_ci(path, ".lz4")) return FMT_LZ4;
     if (ends_with_ci(path, ".tar")) return FMT_TAR;
     return FMT_UNKNOWN;
 }
@@ -53,6 +57,10 @@ static farc_format detect_format_by_magic(const char *path) {
             return ends_with_ci(path, ".tar.gz") || ends_with_ci(path, ".tgz")
                 ? FMT_TARGZ : FMT_GZ;
         }
+        if (magic[0] == 0x04 && magic[1] == 0x22 && magic[2] == 0x4D && magic[3] == 0x18) {
+            return ends_with_ci(path, ".tar.lz4") || ends_with_ci(path, ".tlz4")
+                ? FMT_TARLZ4 : FMT_LZ4;
+        }
     }
     if (got >= 262 && memcmp(magic + 257, "ustar", 5) == 0) {
         return FMT_TAR;
@@ -76,7 +84,7 @@ static bool parse_line_range(const char *s, uint64_t *start, uint64_t *end) {
 
 static void print_help(void) {
     printf(
-        "farc %s - Ultra-Fast AI-Native Archiver (libdeflate AVX2 + Full Zstandard MT/Seekable)\n\n"
+        "farc %s - Ultra-Fast AI-Native Archiver (libdeflate AVX2 + Full Zstandard MT/Seekable + LZ4)\n\n"
         "Usage:\n"
         "  farc a [options] <archive> <input1> [input2 ...]   Create archive\n"
         "  farc x [options] <archive> [-o <outdir>]           Extract archive\n"
@@ -92,9 +100,11 @@ static void print_help(void) {
         "  .zst                Single-file Zstandard (monolithic MT or --seekable parallel decode/grep)\n"
         "  .tar.gz / .tgz      TAR + parallel RFC 1952 Gzip (unlimited streaming decode, bounded RAM)\n"
         "  .gz                 Single-file parallel RFC 1952 Gzip (unlimited streaming decode, multi-member)\n"
+        "  .tar.lz4 / .tlz4    TAR + LZ4 frame (levels 0..12, content checksum, streaming decode)\n"
+        "  .lz4                Single-file LZ4 frame (levels 0..12, content checksum)\n"
         "  .tar                Uncompressed streaming TAR (any size)\n\n"
         "Options:\n"
-        "  -l <N>              Compression level (ZIP/GZ: 0..12 [def 6], ZST: 1..19 [def 3])\n"
+        "  -l <N>              Compression level (ZIP/GZ/LZ4: 0..12 [def 6/6/0], ZST: 1..19 [def 3])\n"
         "  -m <method>         ZIP method: deflate (default), zstd (method 93), store\n"
         "  -t <N>              Worker threads (default: %d logical cores)\n"
         "  -o <dir>            Output directory for extract (default: current dir)\n"
@@ -225,15 +235,17 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
         const char *archive = pos_args[0];
         farc_format fmt = detect_format_by_name(archive);
         if (fmt == FMT_UNKNOWN) {
-            if (opts.json_mode) emit_json_error("unsupported archive extension (use .zip, .tar.zst, .tzst, .zst, .tar.gz, .tgz, .gz, .tar)");
-            else fprintf(stderr, "farc: unsupported extension for '%s' (use .zip, .tar.zst, .tzst, .zst, .tar.gz, .tgz, .gz, .tar)\n", archive);
+            if (opts.json_mode) emit_json_error("unsupported archive extension (use .zip, .tar.zst, .tzst, .zst, .tar.gz, .tgz, .gz, .tar.lz4, .tlz4, .lz4, .tar)");
+            else fprintf(stderr, "farc: unsupported extension for '%s' (use .zip, .tar.zst, .tzst, .zst, .tar.gz, .tgz, .gz, .tar.lz4, .tlz4, .lz4, .tar)\n", archive);
             goto cleanup;
         }
 
-        if (fmt == FMT_ZST || fmt == FMT_GZ) {
-            const char *fstr = (fmt == FMT_GZ) ? "gz" : "zst";
+        if (fmt == FMT_ZST || fmt == FMT_GZ || fmt == FMT_LZ4) {
+            const char *fstr = (fmt == FMT_GZ) ? "gz" : (fmt == FMT_LZ4) ? "lz4" : "zst";
             if (n_pos != 2 || farc_is_directory(pos_args[1])) {
-                if (opts.json_mode) emit_json_error(fmt == FMT_GZ ? ".gz requires a single file input" : ".zst requires a single file input");
+                if (opts.json_mode) emit_json_error(fmt == FMT_GZ ? ".gz requires a single file input"
+                                                : fmt == FMT_LZ4 ? ".lz4 requires a single file input"
+                                                : ".zst requires a single file input");
                 else fprintf(stderr, "farc: .%s compresses a single file; use .tar.%s for directories\n", fstr, fstr);
                 goto cleanup;
             }
@@ -244,7 +256,9 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
             } else {
                 rc = (fmt == FMT_GZ)
                     ? farc_gz_compress_file(archive, pos_args[1], &opts)
-                    : farc_zst_compress_file(archive, pos_args[1], &opts);
+                    : (fmt == FMT_LZ4)
+                        ? farc_lz4_compress_file(archive, pos_args[1], &opts)
+                        : farc_zst_compress_file(archive, pos_args[1], &opts);
                 if (rc == 0) farc_get_file_size(archive, &out_sz);
             }
             if (rc == 0) {
@@ -272,7 +286,9 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
                     }
                 }
             } else if (opts.json_mode) {
-                emit_json_error(fmt == FMT_GZ ? "gzip compression failed" : "zst compression failed");
+                emit_json_error(fmt == FMT_GZ ? "gzip compression failed"
+                              : fmt == FMT_LZ4 ? "lz4 compression failed"
+                              : "zst compression failed");
             }
         } else {
             farc_file_list fl;
@@ -288,6 +304,8 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
                 rc = farc_zip_create(archive, &fl, &opts);
             } else if (fmt == FMT_TARGZ) {
                 rc = farc_tar_create_ex(archive, &fl, &opts, FARC_TAR_GZIP);
+            } else if (fmt == FMT_TARLZ4) {
+                rc = farc_tar_create_ex(archive, &fl, &opts, FARC_TAR_LZ4);
             } else if (fmt == FMT_TAR) {
                 rc = farc_tar_create_ex(archive, &fl, &opts, FARC_TAR_RAW);
             } else {
@@ -301,6 +319,7 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
                 double ratio = fl.total_bytes ? (100.0 * (double)out_sz / (double)fl.total_bytes) : 100.0;
                 const char *fstr = (fmt == FMT_ZIP) ? "zip"
                                  : (fmt == FMT_TARGZ) ? "tar.gz"
+                                 : (fmt == FMT_TARLZ4) ? "tar.lz4"
                                  : (fmt == FMT_TAR) ? "tar" : "tar.zst";
                 if (opts.json_mode) {
                     fputs("{\"ok\":true,\"command\":\"a\",\"format\":", stdout);
@@ -367,9 +386,11 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
         if (fmt == FMT_ZIP)         rc = farc_zip_extract(archive, out_dir, &opts, test_only);
         else if (fmt == FMT_TARZST) rc = farc_tar_extract_ex(archive, out_dir, &opts, test_only, FARC_TAR_ZSTD);
         else if (fmt == FMT_TARGZ)  rc = farc_tar_extract_ex(archive, out_dir, &opts, test_only, FARC_TAR_GZIP);
+        else if (fmt == FMT_TARLZ4) rc = farc_tar_extract_ex(archive, out_dir, &opts, test_only, FARC_TAR_LZ4);
         else if (fmt == FMT_TAR)    rc = farc_tar_extract_ex(archive, out_dir, &opts, test_only, FARC_TAR_RAW);
         else if (fmt == FMT_ZST)    rc = farc_zst_decompress_file(archive, out_dir, &opts, test_only);
         else if (fmt == FMT_GZ)     rc = farc_gz_decompress_file(archive, out_dir, &opts, test_only);
+        else if (fmt == FMT_LZ4)    rc = farc_lz4_decompress_file(archive, out_dir, &opts, test_only);
         else {
             if (use_hashes) farc_hash_list_free(&hlist);
             if (opts.json_mode) emit_json_error("unrecognized archive format");
@@ -432,6 +453,7 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
         if (fmt == FMT_ZIP)         rc = farc_zip_list(archive, &opts);
         else if (fmt == FMT_TARZST) rc = farc_tar_list_ex(archive, &opts, FARC_TAR_ZSTD);
         else if (fmt == FMT_TARGZ)  rc = farc_tar_list_ex(archive, &opts, FARC_TAR_GZIP);
+        else if (fmt == FMT_TARLZ4) rc = farc_tar_list_ex(archive, &opts, FARC_TAR_LZ4);
         else if (fmt == FMT_TAR)    rc = farc_tar_list_ex(archive, &opts, FARC_TAR_RAW);
         else {
             if (opts.json_mode) emit_json_error("listing not supported for this format");
@@ -456,6 +478,8 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
             rc = farc_zst_cat_file(archive, &opts);
         } else if (fmt == FMT_GZ) {
             rc = farc_gz_cat_file(archive, &opts);
+        } else if (fmt == FMT_LZ4) {
+            rc = farc_lz4_cat_file(archive, &opts);
         } else {
             if (n_pos < 2) {
                 if (opts.json_mode) emit_json_error("'cat' requires <entry> for multi-file archive");
@@ -465,6 +489,7 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
             if (fmt == FMT_ZIP)         rc = farc_zip_cat(archive, pos_args[1], &opts);
             else if (fmt == FMT_TARZST) rc = farc_tar_cat_ex(archive, pos_args[1], &opts, FARC_TAR_ZSTD);
             else if (fmt == FMT_TARGZ)  rc = farc_tar_cat_ex(archive, pos_args[1], &opts, FARC_TAR_GZIP);
+            else if (fmt == FMT_TARLZ4) rc = farc_tar_cat_ex(archive, pos_args[1], &opts, FARC_TAR_LZ4);
             else if (fmt == FMT_TAR)    rc = farc_tar_cat_ex(archive, pos_args[1], &opts, FARC_TAR_RAW);
             else if (opts.json_mode)    emit_json_error("unsupported archive format for cat");
             else fprintf(stderr, "farc: unsupported archive format '%s'\n", archive);
@@ -488,9 +513,11 @@ static int farc_dispatch(int argc, char **argv, bool in_batch) {
         if (fmt == FMT_ZIP)         rc = farc_zip_grep(archive, pattern, &opts);
         else if (fmt == FMT_TARZST) rc = farc_tar_grep_ex(archive, pattern, &opts, FARC_TAR_ZSTD);
         else if (fmt == FMT_TARGZ)  rc = farc_tar_grep_ex(archive, pattern, &opts, FARC_TAR_GZIP);
+        else if (fmt == FMT_TARLZ4) rc = farc_tar_grep_ex(archive, pattern, &opts, FARC_TAR_LZ4);
         else if (fmt == FMT_TAR)    rc = farc_tar_grep_ex(archive, pattern, &opts, FARC_TAR_RAW);
         else if (fmt == FMT_ZST)    rc = farc_zst_grep_file(archive, pattern, &opts);
         else if (fmt == FMT_GZ)     rc = farc_gz_grep_file(archive, pattern, &opts);
+        else if (fmt == FMT_LZ4)    rc = farc_lz4_grep_file(archive, pattern, &opts);
         else {
             if (opts.json_mode) emit_json_error("unsupported archive format for grep");
             else fprintf(stderr, "farc: unrecognized archive format '%s'\n", archive);

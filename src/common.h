@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FARC_VERSION "1.2.0"
+#define FARC_VERSION "1.3.0"
 
 #define FARC_ZIP_STORE   0
 #define FARC_ZIP_DEFLATE 8
