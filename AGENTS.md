@@ -16,7 +16,9 @@ usage: `SKILL.md`.
 
 ## Build
 
-- There is no Makefile/CMake. Build drivers, all equivalent in flags:
+- `Makefile` is only a thin convenience wrapper (`make`, `make fast`, `make ucrt`,
+  `make rebuild`, `make test`, `make clean`) over the scripts below; the scripts
+  remain the source of truth. Build drivers, all equivalent in flags:
   - `powershell -ExecutionPolicy Bypass -File .\build.ps1` — canonical Windows build.
   - `./build.sh` — same build from w64devkit / MSYS2 / Git Bash (msvcrt DLL).
   - `./build-fast.sh` — `-O0 -g` dev build of `src/` only, reusing the codec libs;
