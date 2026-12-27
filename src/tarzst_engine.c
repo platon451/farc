@@ -15,6 +15,7 @@
 #define ZST_DEC_IN_SIZE     (256U * 1024U)
 #define ZST_DEC_OUT_SIZE    (512U * 1024U)
 #define TAR_BLOCK_SIZE      512U
+#define LZ4_MT_MIN_BYTES    (1024U * 1024U) /* the library cuts input into 512 KB jobs */
 
 #define SMALL_EXTRACT_LIMIT (256U * 1024U)
 #define SMALL_PACK_LIMIT    (512U * 1024U)
@@ -594,15 +595,17 @@ static int zst_writer_init_ex(zst_writer *zw, HANDLE hout, int level, int thread
     if (codec == FARC_TAR_LZ4) {
         LZ4F_preferences_t prefs;
         memset(&prefs, 0, sizeof(prefs));
-        prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+        prefs.frameInfo.blockSizeID = LZ4F_max256KB;
         prefs.frameInfo.blockMode = LZ4F_blockLinked;
         prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
         prefs.compressionLevel = level;
-        prefs.autoFlush = 1;
+        if (threads > 1 && est_bytes >= LZ4_MT_MIN_BYTES) prefs.nbWorkers = (unsigned)threads;
 
         LZ4F_errorCode_t cr = LZ4F_createCompressionContext(&zw->lz4c, LZ4F_VERSION);
         zw->in_cap = ZST_IN_BUF_SIZE;
-        zw->out_cap = LZ4F_compressBound(zw->in_cap, &prefs) + LZ4F_HEADER_SIZE_MAX;
+        /* NULL prefs = worst case of single-threaded mode, see the fallback below */
+        zw->out_cap = FARC_MAX(LZ4F_compressBound(zw->in_cap, &prefs),
+                               LZ4F_compressBound(zw->in_cap, NULL)) + LZ4F_HEADER_SIZE_MAX;
         zw->in_buf = (uint8_t *)malloc(zw->in_cap);
         zw->out_buf = (uint8_t *)malloc(zw->out_cap);
         if (LZ4F_isError(cr) || !zw->lz4c || !zw->in_buf || !zw->out_buf) {
@@ -612,6 +615,11 @@ static int zst_writer_init_ex(zst_writer *zw, HANDLE hout, int level, int thread
             return -1;
         }
         size_t hn = LZ4F_compressBegin(zw->lz4c, zw->out_buf, zw->out_cap, &prefs);
+        if (LZ4F_isError(hn) && prefs.nbWorkers > 0) {
+            /* no worker thread could be started: compress on this thread instead */
+            prefs.nbWorkers = 0;
+            hn = LZ4F_compressBegin(zw->lz4c, zw->out_buf, zw->out_cap, &prefs);
+        }
         if (LZ4F_isError(hn) || (hn > 0 && farc_bw_write(&zw->bw, zw->out_buf, hn) != 0)) {
             free(zw->in_buf); free(zw->out_buf);
             LZ4F_freeCompressionContext(zw->lz4c);
@@ -673,8 +681,8 @@ static int zst_writer_feed(zst_writer *zw, const void *data, size_t len, ZSTD_En
         const uint8_t *p = (const uint8_t *)data;
         size_t off = 0;
         while (off < len) {
-            /* compressUpdate needs dst room for one whole input chunk */
-            size_t take = FARC_MIN(len - off, (size_t)(zw->in_cap / 2));
+            /* out_cap is the bound for in_cap bytes of input */
+            size_t take = FARC_MIN(len - off, zw->in_cap);
             size_t n = LZ4F_compressUpdate(zw->lz4c, zw->out_buf, zw->out_cap,
                                           p + off, take, NULL);
             if (LZ4F_isError(n)) {
@@ -981,8 +989,9 @@ static int zst_writer_finish(zst_writer *zw) {
     if (zw->codec == FARC_TAR_LZ4) {
         rc = zw->error ? -1 : 0;
         if (rc == 0 && zw->in_used > 0) rc = zst_writer_flush_in(zw);
-        if (rc == 0) {
-            size_t n = LZ4F_compressEnd(zw->lz4c, zw->out_buf, zw->out_cap, NULL);
+        /* With worker threads, several jobs can remain: a full buffer means call again */
+        for (size_t n = zw->out_cap; rc == 0 && n == zw->out_cap; ) {
+            n = LZ4F_compressEnd(zw->lz4c, zw->out_buf, zw->out_cap, NULL);
             if (LZ4F_isError(n)) {
                 farc_err("farc: lz4 compress error: %s\n", LZ4F_getErrorName(n));
                 rc = -1;

@@ -57,7 +57,7 @@ done
 
 # ---- third_party: lz4 (frame format, fast + HC) ----
 for f in lz4 lz4hc lz4frame xxhash; do
-    $CC $CTP -I"$root/third_party/lz4" -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
+    $CC $CTP -DLZ4F_MULTITHREAD=1 -I"$root/third_party/lz4" -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
 done
 
 CORE="$obj/shim.o $obj/app_win_fs.o $obj/app_sha256.o $obj/app_gz_stream.o $obj/app_zip_engine.o $obj/app_tarzst_engine.o \

@@ -56,7 +56,7 @@ if [ "$rebuild" = 1 ] || [ ! -f "$lz4_a" ]; then
     echo "Building liblz4.a..."
     for f in lz4 lz4hc lz4frame xxhash; do
         case $f in lz4) opt=-O3 ;; *) opt=-Os ;; esac
-        gcc $opt -ffunction-sections -fdata-sections -DNDEBUG \
+        gcc $opt -ffunction-sections -fdata-sections -DNDEBUG -DLZ4F_MULTITHREAD=1 \
             -I"$root/third_party/lz4" \
             -c "$root/third_party/lz4/$f.c" -o "$obj/lz4_$f.o"
     done
