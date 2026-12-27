@@ -1394,6 +1394,7 @@ typedef struct {
     size_t out_pos;
     size_t out_len;
     bool eof_in;
+    bool frame_done;      /* zstd: last decode call ended exactly on a frame boundary */
     bool error;
 } zst_reader;
 
@@ -1517,6 +1518,15 @@ static void zst_reader_free(zst_reader *zr) {
     if (zr->hmap) CloseHandle(zr->hmap);
 }
 
+/* End of compressed input: only clean if the last frame was read to its end. */
+static int zst_reader_input_end(zst_reader *zr) {
+    zr->eof_in = true;
+    if (zr->frame_done) return 0;
+    farc_err("farc: truncated or empty zstd stream\n");
+    zr->error = true;
+    return -1;
+}
+
 static int zst_reader_refill(zst_reader *zr) {
     if (zr->codec == FARC_TAR_GZIP) {
         if (zr->gzs) {
@@ -1524,7 +1534,12 @@ static int zst_reader_refill(zst_reader *zr) {
             zr->out_len = 0;
             size_t got = 0;
             int r = farc_gz_stream_read(zr->gzs, zr->out_buf, zr->out_cap, &got);
-            if (r < 0) { zr->error = true; return -1; }
+            if (r < 0) {
+                const char *msg = farc_get_error();
+                farc_err("farc: %s\n", msg && msg[0] ? msg : "gzip decompress error");
+                zr->error = true;
+                return -1;
+            }
             zr->out_len = got;
             return got > 0 ? 1 : 0;
         }
@@ -1603,9 +1618,9 @@ static int zst_reader_refill(zst_reader *zr) {
     zr->out_len = 0;
     while (zr->out_len == 0) {
         if (zr->zin.pos >= zr->zin.size) {
-            if (zr->eof_in) return 0;
+            if (zr->eof_in) return zst_reader_input_end(zr);
             if (zr->mmap_base) {
-                if (zr->mmap_off >= zr->mmap_size) { zr->eof_in = true; return 0; }
+                if (zr->mmap_off >= zr->mmap_size) return zst_reader_input_end(zr);
                 size_t chunk = (size_t)FARC_MIN(zr->mmap_size - zr->mmap_off, (uint64_t)(16U * 1024U * 1024U));
                 zr->zin.src = zr->mmap_base + zr->mmap_off;
                 zr->zin.size = chunk;
@@ -1617,7 +1632,7 @@ static int zst_reader_refill(zst_reader *zr) {
                     zr->error = true;
                     return -1;
                 }
-                if (got == 0) { zr->eof_in = true; return 0; }
+                if (got == 0) return zst_reader_input_end(zr);
                 zr->zin.src = zr->in_buf;
                 zr->zin.size = got;
                 zr->zin.pos = 0;
@@ -1630,6 +1645,7 @@ static int zst_reader_refill(zst_reader *zr) {
             zr->error = true;
             return -1;
         }
+        zr->frame_done = (rc == 0);
         zr->out_len = zout.pos;
     }
     return 1;
@@ -1650,9 +1666,9 @@ static int zst_reader_decode_into(zst_reader *zr, uint8_t *dst, size_t dst_cap, 
     }
     while (*out_got == 0) {
         if (zr->zin.pos >= zr->zin.size) {
-            if (zr->eof_in) return 0;
+            if (zr->eof_in) return zst_reader_input_end(zr);
             if (zr->mmap_base) {
-                if (zr->mmap_off >= zr->mmap_size) { zr->eof_in = true; return 0; }
+                if (zr->mmap_off >= zr->mmap_size) return zst_reader_input_end(zr);
                 size_t chunk = (size_t)FARC_MIN(zr->mmap_size - zr->mmap_off, (uint64_t)(16U * 1024U * 1024U));
                 zr->zin.src = zr->mmap_base + zr->mmap_off;
                 zr->zin.size = chunk;
@@ -1664,7 +1680,7 @@ static int zst_reader_decode_into(zst_reader *zr, uint8_t *dst, size_t dst_cap, 
                     zr->error = true;
                     return -1;
                 }
-                if (got == 0) { zr->eof_in = true; return 0; }
+                if (got == 0) return zst_reader_input_end(zr);
                 zr->zin.src = zr->in_buf;
                 zr->zin.size = got;
                 zr->zin.pos = 0;
@@ -1677,6 +1693,7 @@ static int zst_reader_decode_into(zst_reader *zr, uint8_t *dst, size_t dst_cap, 
             zr->error = true;
             return -1;
         }
+        zr->frame_done = (rc == 0);
         *out_got = zout.pos;
     }
     return 1;
