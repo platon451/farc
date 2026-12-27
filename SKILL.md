@@ -49,7 +49,7 @@ description: >-
 ## Caveats & Fallback Boundaries
 
 - **In-memory ZIP `cat` / `grep` / `t` cap:** Single ZIP entries >512 MB cannot be buffered in `cat`/`grep`/`t` (real extraction `farc x` handles multi-GB ZIP64 entries via file-backed mapping).
-- **Threads (`-t N`):** defaults to the physical cores the process may use (CPU affinity is respected), for every format. Only override it after measuring; hyper-threads usually slow compression down.
+- **Threads (`-t N`):** chosen at runtime from the processors the process may use (CPU affinity is respected): physical cores for `.zst`/`.lz4`, logical processors for `.zip`/`.gz`. Only override it after measuring.
 - **LZ4 frame:** compression is multi-threaded from 1 MB of input; decoding uses one thread plus one for checksums, and there is no seek table (`--seekable`/parallel decode stays Zstd-only). Levels `0..12`; `0` is the fast default, `3+` selects HC.
 - **Unsupported formats:** `.7z`, `.rar`, `.xz`, `.bz2`, `.iso`, password-encrypted ZIPs, multi-volume archives → go straight to `C:\Program Files\7-Zip\7z.exe`.
 - **`grep` limits:** literal substring match only (not regex); each matched `text` line is capped at **400 bytes** (fetch the full line via `farc cat --lines L:L --json` if needed); `-C N` (`before`/`after`) applies to multi-file archives (`.zip`, `.tar.*`), while single-file `.zst`/`.gz` emits `{"line":N,"text":"..."}` only.

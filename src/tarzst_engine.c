@@ -31,6 +31,10 @@
 #define ZSTD_SEEK_MAGIC_NUMBER    0x8F92EAB1U
 #define ZSTD_SEEK_FRAME_SIZE      (2U * 1024U * 1024U)
 
+static int default_threads(farc_tar_codec codec) {
+    return codec == FARC_TAR_GZIP ? farc_get_cpu_count() : farc_get_core_count();
+}
+
 /* =========================================================================
  * SEEKABLE ZSTD TABLE PARSER
  * ========================================================================= */
@@ -2381,7 +2385,7 @@ static DWORD WINAPI prefetch_reader_worker(LPVOID arg) {
 
 int farc_tar_create_ex(const char *archive_path, const farc_file_list *files,
                        const farc_opts *opts, farc_tar_codec codec) {
-    int threads = opts->threads > 0 ? opts->threads : farc_get_cpu_count();
+    int threads = opts->threads > 0 ? opts->threads : default_threads(codec);
     int level = opts->level;
     if (codec == FARC_TAR_GZIP) {
         if (level < 0) level = 6;
@@ -2585,7 +2589,7 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
         return -1;
     }
 
-    int threads = (opts && opts->threads > 0) ? opts->threads : farc_get_cpu_count();
+    int threads = (opts && opts->threads > 0) ? opts->threads : default_threads(codec);
     zst_reader zr;
     if (zst_reader_init_ex(&zr, hin, threads, codec) != 0) {
         if (json_mode && (op == TAR_OP_LIST || op == TAR_OP_CAT || op == TAR_OP_GREP)) {
@@ -3062,7 +3066,7 @@ int farc_tarzst_grep(const char *archive_path, const char *pattern, const farc_o
 
 static int single_file_compress(const char *archive_path, const char *input_path,
                                 const farc_opts *opts, farc_tar_codec codec) {
-    int threads = opts->threads > 0 ? opts->threads : farc_get_cpu_count();
+    int threads = opts->threads > 0 ? opts->threads : default_threads(codec);
     int level = opts->level;
     if (codec == FARC_TAR_GZIP) {
         if (level < 0) level = 6;
@@ -3117,7 +3121,7 @@ static int single_file_compress(const char *archive_path, const char *input_path
 
 static int single_file_decompress(const char *archive_path, const char *out_dir,
                                   const farc_opts *opts, bool test_only, farc_tar_codec codec) {
-    int threads = (opts && opts->threads > 0) ? opts->threads : farc_get_cpu_count();
+    int threads = (opts && opts->threads > 0) ? opts->threads : default_threads(codec);
     wchar_t *warc = farc_utf8_to_wide_path(archive_path);
     if (!warc) return -1;
     HANDLE hin = CreateFileW(warc, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -3220,7 +3224,7 @@ static int single_file_decompress(const char *archive_path, const char *out_dir,
 }
 
 static int single_file_cat(const char *archive_path, const farc_opts *opts, farc_tar_codec codec) {
-    int threads = (opts && opts->threads > 0) ? opts->threads : farc_get_cpu_count();
+    int threads = (opts && opts->threads > 0) ? opts->threads : default_threads(codec);
     bool json_mode = opts && opts->json_mode != 0;
     wchar_t *warc = farc_utf8_to_wide_path(archive_path);
     if (!warc) return -1;
@@ -3649,7 +3653,7 @@ static int seek_parallel_grep_file(const char *archive_path, const uint8_t *mmap
 static int single_file_grep(const char *archive_path, const char *pattern,
                             const farc_opts *opts, farc_tar_codec codec) {
     double t0 = farc_now_sec();
-    int threads = (opts && opts->threads > 0) ? opts->threads : farc_get_cpu_count();
+    int threads = (opts && opts->threads > 0) ? opts->threads : default_threads(codec);
     bool json_mode = opts && opts->json_mode != 0;
     int ctx_lines = opts ? opts->context_lines : 0;
     const char *fmt_str = (codec == FARC_TAR_GZIP) ? "gz"

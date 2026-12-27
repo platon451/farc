@@ -96,7 +96,10 @@ typedef struct {
 
 /* High-resolution monotonic clock in seconds */
 double farc_now_sec(void);
-int farc_get_cpu_count(void);
+/* Default worker counts, both within the process affinity mask. Deflate gains from SMT;
+ * zstd and lz4 fill a core's caches, so a second thread per core slows them down. */
+int farc_get_cpu_count(void);  /* logical processors: zip, gz */
+int farc_get_core_count(void); /* physical cores: zstd, lz4 */
 
 /* UTF-8 <-> UTF-16 helpers (caller must free returned pointer) */
 wchar_t *farc_utf8_to_wide(const char *s);

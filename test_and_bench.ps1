@@ -1058,16 +1058,17 @@ if (!$SkipTests) {
     $defThreads = {
         $ErrorActionPreference = 'Continue'
         $h = (& $farc --help 2>&1 | Out-String)
-        if ($h -notmatch 'default: (\d+) = available physical cores') { throw "no default thread count in help" }
+        if ($h -notmatch 'default: (\d+) cores for zst/lz4, (\d+) logical') { throw "no default thread count in help" }
         [int]$Matches[1]
+        [int]$Matches[2]
     }
     $thAll = & $defThreads
     try { $self.ProcessorAffinity = [IntPtr]1; $thOne = & $defThreads }
     finally { $self.ProcessorAffinity = $oldAff }
-    if ($thOne -ne 1 -or $thAll -lt 1 -or $thAll -gt [Environment]::ProcessorCount) {
+    if ("$thOne" -ne '1 1' -or $thAll[0] -lt 1 -or $thAll[0] -gt $thAll[1] -or $thAll[1] -gt [Environment]::ProcessorCount) {
         throw "Default thread count wrong: all=$thAll pinned-to-one=$thOne logical=$([Environment]::ProcessorCount)"
     }
-    Write-Host "  [PASS] Default threads = available physical cores ($thAll here, 1 when pinned to one CPU)" -ForegroundColor Green
+    Write-Host "  [PASS] Default threads follow available cores / logical processors ($thAll here, 1 when pinned to one CPU)" -ForegroundColor Green
 
     # 19c. Uncompressed streaming .tar + ustar magic auto-detect
     $rawTarArc = "$work\farc_raw.tar"

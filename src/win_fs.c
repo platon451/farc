@@ -250,10 +250,8 @@ double farc_now_sec(void) {
     return (double)now.QuadPart / (double)freq.QuadPart;
 }
 
-/* Default worker count: physical cores this process may run on. Compression keeps a
- * core's execution units and L1/L2 busy, so a second SMT thread per core mostly adds
- * contention. Falls back to the logical processor count. */
-int farc_get_cpu_count(void) {
+/* Processors this process may run on: logical ones, and the physical cores behind them */
+static void count_processors(int *out_logical, int *out_cores) {
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     int logical = (int)si.dwNumberOfProcessors;
@@ -264,18 +262,34 @@ int farc_get_cpu_count(void) {
         allowed = ~(DWORD_PTR)0; /* unknown (or several processor groups): no restriction */
     }
 
-    int cores = 0;
+    int cores = 0, threads = 0;
     DWORD len = 0;
     GetLogicalProcessorInformation(NULL, &len);
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION *info =
         len > 0 ? (SYSTEM_LOGICAL_PROCESSOR_INFORMATION *)malloc(len) : NULL;
     if (info && GetLogicalProcessorInformation(info, &len)) {
         for (size_t i = 0; i < len / sizeof(*info); i++) {
-            if (info[i].Relationship == RelationProcessorCore && (info[i].ProcessorMask & allowed)) cores++;
+            if (info[i].Relationship != RelationProcessorCore) continue;
+            DWORD_PTR usable = info[i].ProcessorMask & allowed;
+            if (usable) cores++;
+            for (; usable; usable &= usable - 1) threads++;
         }
     }
     free(info);
-    return cores > 0 ? cores : logical;
+    *out_cores = cores > 0 ? cores : logical;
+    *out_logical = threads > 0 ? threads : logical;
+}
+
+int farc_get_cpu_count(void) {
+    int logical, cores;
+    count_processors(&logical, &cores);
+    return logical;
+}
+
+int farc_get_core_count(void) {
+    int logical, cores;
+    count_processors(&logical, &cores);
+    return cores;
 }
 
 /* ---------------- String & Unicode ---------------- */

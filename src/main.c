@@ -108,7 +108,7 @@ static void print_help(void) {
         "Options:\n"
         "  -l <N>              Compression level (ZIP/GZ/LZ4: 0..12 [def 6/6/0], ZST: 1..19 [def 3])\n"
         "  -m <method>         ZIP method: deflate (default), zstd (method 93), store\n"
-        "  -t <N>              Worker threads (default: %d = available physical cores)\n"
+        "  -t <N>              Worker threads (default: %d cores for zst/lz4, %d logical processors for zip/gz)\n"
         "  -o <dir>            Output directory for extract (default: current dir)\n"
         "  --glob <pattern>    Filter entries in 'l', 'grep', or selective 'x' (e.g. \"*.py\")\n"
         "  -C, --context <N>   Include N context lines before/after each 'grep' match\n"
@@ -122,7 +122,7 @@ static void print_help(void) {
         "  -i                  Case-insensitive search for 'grep'\n"
         "  -q                  Quiet mode\n"
         "  -h, --help, --version\n",
-        FARC_VERSION, farc_get_cpu_count());
+        FARC_VERSION, farc_get_core_count(), farc_get_cpu_count());
 }
 
 static void emit_json_error(const char *msg) {
