@@ -1,6 +1,6 @@
 # farc
 
-**farc** (*Fast Archiver*, `v1.3.0`) is a **977 KB, zero-DLL** Windows CLI archiver written in C11 (MinGW-w64 / GCC) on top of open-source **`libdeflate`** (MIT, AVX2/PCLMULQDQ, upstream commit `d168ceb`), **full `zstd`** (BSD, upstream commit `328e415`, all levels `1..19`, LDM, runtime BMI2, and official Seekable Zstd Format), and the **LZ4 frame format** (BSD-2, upstream `dev` `6d68936e`, fast levels `0..12` incl. HC).
+**farc** (*Fast Archiver*, `v1.3.0`) is a **980 KB, zero-DLL** Windows CLI archiver written in C11 (MinGW-w64 / GCC) on top of open-source **`libdeflate`** (MIT, AVX2/PCLMULQDQ, upstream commit `d168ceb`), **full `zstd`** (BSD, upstream commit `328e415`, all levels `1..19`, LDM, runtime BMI2, and official Seekable Zstd Format), and the **LZ4 frame format** (BSD-2, upstream `dev` `6d68936e`, fast levels `0..12` incl. HC).
 
 It focuses on fast `.zip` (plus `PK`-magic `.docx/.xlsx/.pptx/.whl/.jar/.apk/.epub` inspection), `.tar.zst`, `.zst`, `.tar.gz`/`.tgz`, `.gz` (unlimited streaming), `.tar.lz4`/`.lz4` (LZ4 frame), and `.tar` workflows on Windows, native Win32 I/O throughput, and script/agent-friendly CLI ergonomics (`--json`, `farc batch` NDJSON, `--glob`, `grep -C`, `--sha256`, `--code`/`--gitignore`, `--dry-run`, zero-unpack `cat --lines`, and worker-parallel zero-unpack `grep`).
 
@@ -8,7 +8,7 @@ It focuses on fast `.zip` (plus `PK`-magic `.docx/.xlsx/.pptx/.whl/.jar/.apk/.ep
 
 ## Highlights
 
-- **Single 977 KB static `.exe` (`1,000,960 bytes`), zero third-party DLLs:** Links only to Windows system DLLs (`KERNEL32.dll`, `msvcrt.dll`, `SHELL32.dll`) while compiling **all** `libdeflate` levels (`0..12`), **all** `zstd` levels (`1..19` + LDM + runtime BMI2), and **LZ4 frame + HC**, with `-O3` on hot codecs, `-Os` on cold paths, and `-Wl,--gc-sections`. Adding LZ4 grew the binary past `Rar.exe` (816 KB) but keeps it **2.47x smaller** than `7z.exe + 7z.dll` (2.36 MB) and **3.35x smaller** than `WinRAR.exe` (3.20 MB).
+- **Single 980 KB static `.exe` (`1,003,520 bytes`), zero third-party DLLs:** Links only to Windows system DLLs (`KERNEL32.dll`, `msvcrt.dll`, `SHELL32.dll`) while compiling **all** `libdeflate` levels (`0..12`), **all** `zstd` levels (`1..19` + LDM + runtime BMI2), and **LZ4 frame + HC**, with `-O3` on hot codecs, `-Os` on cold paths, and `-Wl,--gc-sections`. Adding LZ4 grew the binary past `Rar.exe` (816 KB) but keeps it **2.46x smaller** than `7z.exe + 7z.dll` (2.36 MB) and **3.34x smaller** than `WinRAR.exe` (3.20 MB).
 - **Standard RFC 1951 `.zip` with parallel single-file Deflate:**
   - Multi-file compression uses a bounded reorder ring across all cores.
   - Files >4 MB are split into 1 MB chunks, compressed in parallel via a ~60-line extension (`libdeflate_deflate_compress_sync`, isolated in [`patches/libdeflate_sync_flush.patch`](patches/libdeflate_sync_flush.patch)) emitting `BFINAL=0` + byte-aligned empty stored blocks (`000` + pad + `00 00 FF FF`), concatenated verbatim, and CRC32-combined in `O(log N)` via GF(2) matrix squaring. Output is standard `.zip` verified bit-for-bit by 7-Zip, WinRAR 7.23, and .NET `Expand-Archive`.
@@ -16,7 +16,7 @@ It focuses on fast `.zip` (plus `PK`-magic `.docx/.xlsx/.pptx/.whl/.jar/.apk/.ep
 - **High-throughput `.tar.zst` and Official Seekable Zstd (`--seekable`):**
   - Sorts TAR entries by extension + basename (clustering similar files inside Zstd's default 8 MB `windowLog=23` window, similar to solid `.7z`), with `overlapLog=7` (LDM at `-l 5+`), xxHash64 frame checksums, async double-buffered I/O for large files, and parallel Win32 reader/writer worker pools for many small files.
   - `--seekable` writes independent 2 MB frames in parallel followed by the official **Zstandard Seekable Format** skippable seek table (`0x184D2A5E` / `0x8F92EAB1`). Standard `tar.exe`, `WinRAR 7+`, and `zstd -d` extract it normally, while `farc` auto-detects the seek table and spins up a multi-core frame pre-decoder ring (1.45 GB/s parallel verify, 2.43 GB/s compressed grep).
-- **LZ4 frame `.tar.lz4` / `.lz4`:** standard LZ4 frame (linked blocks of up to 256 KB, xxHash32 content checksum), levels `0..12` (`0` = fast default, `3+` = HC), streaming encode/decode with bounded RAM, and the same zero-unpack `l`/`cat`/`grep`/`t`/`x` paths as the other codecs.
+- **LZ4 frame `.tar.lz4` / `.lz4`:** standard LZ4 frame (linked blocks of up to 256 KB, xxHash32 content checksum), levels `0..12` (`0` = fast default, `3+` = HC), multi-threaded compression from 1 MB of input (`-t N`, default all cores; decoding is single-threaded), bounded RAM, and the same zero-unpack `l`/`cat`/`grep`/`t`/`x` paths as the other codecs.
 - **Zero-unpack inspection & script/agent CLI (`--json`, `batch`, `--glob`, `grep -C`, `--sha256`, `cat`, `--code`, `--dry-run`):**
   - `farc grep` searches directly inside `.zip` (including `.docx/.xlsx/.whl/.jar`), `.tar.zst`, `.tar.gz`/`.tgz`, `.tar`, `.zst`, and `.gz` in RAM (multi-threaded, worker-parallel frame scanning on `--seekable .zst`, skips binary files, supports `-i`, `-C N` context lines, `--max N`, `--glob <pat>`, `--json`) with 0 bytes written to disk.
   - `farc cat --lines A:B --json` reads exact line slices from archived files without extracting.
@@ -35,11 +35,11 @@ Measured on **Intel Core i5-7300HQ** (4 physical cores, AVX2/BMI2, Windows, warm
 
 | Tool | Size on Disk | Relative to `farc` |
 | --- | ---: | ---: |
-| **`farc.exe` v1.3.0 (Full ZIP + Full Zstd `1..19` + LZ4)** | **977.5 KB** | **1.00x** |
-| `Rar.exe` (WinRAR 7.23 CLI) | 816.2 KB | 0.84x |
-| `7z.exe + 7z.dll` (7-Zip CLI) | 2,414.5 KB (2.36 MB) | 2.47x |
-| `WinRAR.exe` (GUI) | 3,275.7 KB (3.20 MB) | 3.35x |
-| `7-Zip` CLI+GUI (`7zFM + 7z.dll + 7z`) | 3,392.5 KB (3.31 MB) | 3.47x |
+| **`farc.exe` v1.3.0 (Full ZIP + Full Zstd `1..19` + LZ4)** | **980.0 KB** | **1.00x** |
+| `Rar.exe` (WinRAR 7.23 CLI) | 816.2 KB | 0.83x |
+| `7z.exe + 7z.dll` (7-Zip CLI) | 2,414.5 KB (2.36 MB) | 2.46x |
+| `WinRAR.exe` (GUI) | 3,275.7 KB (3.20 MB) | 3.34x |
+| `7-Zip` CLI+GUI (`7zFM + 7z.dll + 7z`) | 3,392.5 KB (3.31 MB) | 3.46x |
 
 ### 2. Source Tree (`SourceTree`: 36.28 MB, 1,250 `.c/.h/.S` files, 10 module copies of `zstd`/`libdeflate` sources)
 
@@ -135,7 +135,7 @@ Measured on **Intel Core i5-7300HQ** (4 physical cores, AVX2/BMI2, Windows, warm
 
 ## Security, Caveats & Limitations
 
-- **Fuzzing & Security status:** A `libFuzzer` + ASan/UBSan/LeakSanitizer harness suite with a Win32-on-POSIX shim lives in [`fuzz/`](fuzz/README.md) (contributed from Christopher Wellons' (`@skeeto`) initial ~55M-execution campaign across 4 targets: ZIP, TAR/PAX, Seekable Zstd, and 2.46M property/oracle checks on helpers). All 5 findings from that campaign plus a follow-up PAX short-record underflow (`ce89a1c`) are fixed and guarded both in [`fuzz/crashes_regress/`](fuzz/crashes_regress/) and in `test_and_bench.ps1` (**55 / 55** automated Windows SHA-256, interop, security, NTFS hardening, format, streaming gzip, batch, and fuzz-regression tests). **Still, treat any young C11 archive parser cautiously on untrusted archives until it runs continuous fuzzing.**
+- **Fuzzing & Security status:** A `libFuzzer` + ASan/UBSan/LeakSanitizer harness suite with a Win32-on-POSIX shim lives in [`fuzz/`](fuzz/README.md) (contributed from Christopher Wellons' (`@skeeto`) initial ~55M-execution campaign across 4 targets: ZIP, TAR/PAX, Seekable Zstd, and 2.46M property/oracle checks on helpers). All 5 findings from that campaign plus a follow-up PAX short-record underflow (`ce89a1c`) are fixed and guarded both in [`fuzz/crashes_regress/`](fuzz/crashes_regress/) and in `test_and_bench.ps1` (**56 / 56** automated Windows SHA-256, interop, security, NTFS hardening, format, streaming gzip, batch, and fuzz-regression tests). **Still, treat any young C11 archive parser cautiously on untrusted archives until it runs continuous fuzzing.**
 - **Supported formats:** `.zip` (Deflate / Zstd method 93 / Store, plus `PK`-magic `.docx/.xlsx/.pptx/.whl/.jar/.apk/.epub`), `.tar.zst`/`.tzst`, `.zst`, `.tar.gz`/`.tgz`, `.gz` (unlimited streaming + multi-member), `.tar.lz4`/`.tlz4`, `.lz4`, and `.tar`. No `.7z`, `.rar`, `.xz`, `.bz2`, `.iso`, encryption, multi-volume archives, or GUI.
 - **Platform:** Windows-only for now (`src/win_fs.c`). Unsigned MinGW binaries may trigger Windows SmartScreen until signed. Porting the OS/threading wrapper to POSIX (`pthreads`, `opendir`, `mmap`) is the planned next step.
 

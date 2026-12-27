@@ -43,6 +43,8 @@ CLI/JSON usage: `SKILL.md`.
   anything under `third_party/` or the per-file flags, add `-RebuildLibs`
   (PowerShell) or `./build.sh -RebuildLibs` / `REBUILD_LIBS=1 ./build.sh` (bash),
   or you will silently test stale codec code.
+  This includes `-DLZ4F_MULTITHREAD=1`: a `liblz4.a` cached from before that flag still
+  works, but silently compresses `.lz4` on one thread.
   The UCRT libs under `build/ucrt/` have their own `./build-ucrt.sh -RebuildLibs`.
 - Source lists are hardcoded in every build script (`build.ps1` `$appSrc`,
   `build.sh`, `build-fast.sh`, `build-ucrt.sh`, `fuzz/build.sh`). Adding a

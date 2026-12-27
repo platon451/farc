@@ -11,7 +11,7 @@ description: >-
 
 # farc: Windows Agent CLI Archiver (`v1.3.0`)
 
-`farc.exe` is installed on `PATH` (`C:\Users\Mikhail\farc\farc.exe`, ~977 KB, zero external DLLs, ~27 ms cold launch).
+`farc.exe` is installed on `PATH` (`C:\Users\Mikhail\farc\farc.exe`, ~980 KB, zero external DLLs, ~27 ms cold launch).
 
 ## Supported Formats & Hidden Superpowers
 
@@ -21,7 +21,7 @@ description: >-
 | `.docx`, `.xlsx`, `.pptx`, `.whl`, `.jar`, `.apk`, `.epub` | — | **Auto-detected via `PK` magic!** | Instant zero-unpack `l`, `cat`, `grep` inside Office/Java/Python packages |
 | `.tar.zst` / `.tzst` / `.zst` | MT Zstd or `--seekable` | Streaming + **worker-parallel `--seekable` grep** | Any size (multi-GB streaming, bounded RAM) |
 | `.tar.gz` / `.tgz` / `.gz` | Parallel RFC 1952 (`pigz`-style, any size) | Hybrid AVX2 (<=16 MB) + **unlimited streaming RFC 1952** | **Any size (bounded ~320 KB RAM, multi-member)** |
-| `.tar.lz4` / `.tlz4` / `.lz4` | Streaming LZ4 frame, levels 0..12 (`0` fast, `3+` HC) | Streaming decode + zero-unpack `cat`/`grep`/`t`/`x` | Any size (bounded RAM, xxHash32 content checksum, lz4-CLI compatible) |
+| `.tar.lz4` / `.tlz4` / `.lz4` | Multi-threaded LZ4 frame (`-t N`), levels 0..12 (`0` fast, `3+` HC) | Streaming decode + zero-unpack `cat`/`grep`/`t`/`x` | Any size (bounded RAM, xxHash32 content checksum, lz4-CLI compatible) |
 | `.tar` | Streaming | Streaming (`ustar` magic auto-detected) | Any size |
 
 ## Decision Rule: `farc` vs Python vs `7z` / `tar`
@@ -49,7 +49,7 @@ description: >-
 ## Caveats & Fallback Boundaries
 
 - **In-memory ZIP `cat` / `grep` / `t` cap:** Single ZIP entries >512 MB cannot be buffered in `cat`/`grep`/`t` (real extraction `farc x` handles multi-GB ZIP64 entries via file-backed mapping).
-- **LZ4 frame:** encode/decode is single-threaded per stream and has no seek table (`--seekable`/parallel decode stays Zstd-only). Levels `0..12`; `0` is the fast default, `3+` selects HC.
+- **LZ4 frame:** compression is multi-threaded from 1 MB of input; decoding is single-threaded and there is no seek table (`--seekable`/parallel decode stays Zstd-only). Levels `0..12`; `0` is the fast default, `3+` selects HC.
 - **Unsupported formats:** `.7z`, `.rar`, `.xz`, `.bz2`, `.iso`, password-encrypted ZIPs, multi-volume archives → go straight to `C:\Program Files\7-Zip\7z.exe`.
 - **`grep` limits:** literal substring match only (not regex); each matched `text` line is capped at **400 bytes** (fetch the full line via `farc cat --lines L:L --json` if needed); `-C N` (`before`/`after`) applies to multi-file archives (`.zip`, `.tar.*`), while single-file `.zst`/`.gz` emits `{"line":N,"text":"..."}` only.
 - **Untrusted archives:** Hardened against Zip-Slip (`../`), NTFS junctions/reparse points, NTFS ADS (`:`), Win32 reserved names (`NUL`/`CON`), NTFS case-collision races, and 55M-exec `libFuzzer` bugs — still extract unknown third-party archives into an isolated temp directory.
