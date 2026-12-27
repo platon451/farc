@@ -13,6 +13,8 @@ $winrar = 'C:\Program Files\WinRAR\WinRAR.exe'
 $bsdtar = 'C:\Windows\System32\tar.exe'
 
 if (!(Test-Path $farc)) { throw "farc.exe not found! Run build.ps1 first." }
+$farcUcrt = Join-Path $root 'build\farc-ucrt.exe'
+$haveFarcUcrt = Test-Path $farcUcrt
 
 # Optional interop tools: individual tests are skipped when a tool is missing,
 # so the suite still validates farc itself on machines without 7-Zip/WinRAR.
@@ -1018,6 +1020,10 @@ if (!$SkipBench) {
     $sizeRows = @(
         [PSCustomObject]@{ Tool = 'farc.exe (ZIP+Zstd, 0 DLLs)'; Bytes = $farcSz; KB = [math]::Round($farcSz/1024,1); RatioVsFarc = '1.00x' }
     )
+    if ($haveFarcUcrt) {
+        $ucrtSz = (Get-Item $farcUcrt).Length
+        $sizeRows += [PSCustomObject]@{ Tool = 'farc-ucrt.exe (UCRT build)'; Bytes = $ucrtSz; KB = [math]::Round($ucrtSz/1024,1); RatioVsFarc = ("{0:F2}x" -f ($ucrtSz/$farcSz)) }
+    }
     if ($haveRar) {
         $szRar = (Get-Item $rar).Length
         $sizeRows += [PSCustomObject]@{ Tool = 'Rar.exe (WinRAR CLI)'; Bytes = $szRar; KB = [math]::Round($szRar/1024,1); RatioVsFarc = ("{0:F2}x" -f ($szRar/$farcSz)) }
@@ -1137,6 +1143,12 @@ if (!$SkipBench) {
                 Unpk  = { param($a,$o) & $farc x -q $a -o $o }
             },
             @{
+                Label = 'farc-ucrt .zip (Deflate -l 6)'
+                Arc   = "$arcDir\farc_ucrt_l6.zip"
+                Pack  = { param($a,$i) & $farcUcrt a -q -l 6 $a $i }
+                Unpk  = { param($a,$o) & $farcUcrt x -q $a -o $o }
+            },
+            @{
                 Label = 'farc .zip (Deflate -l 1)'
                 Arc   = "$arcDir\farc_l1.zip"
                 Pack  = { param($a,$i) & $farc a -q -l 1 $a $i }
@@ -1173,6 +1185,12 @@ if (!$SkipBench) {
                 Unpk  = { param($a,$o) & $farc x -q $a -o $o }
             },
             @{
+                Label = 'farc-ucrt .tar.zst (Zstd -l 3)'
+                Arc   = "$arcDir\farc_ucrt_l3.tar.zst"
+                Pack  = { param($a,$i) & $farcUcrt a -q -l 3 $a $i }
+                Unpk  = { param($a,$o) & $farcUcrt x -q $a -o $o }
+            },
+            @{
                 Label = 'farc .tar.zst (--seekable)'
                 Arc   = "$arcDir\farc_seek.tar.zst"
                 Pack  = { param($a,$i) & $farc a -q -l 3 --seekable $a $i }
@@ -1207,6 +1225,7 @@ if (!$SkipBench) {
         # Skip benchmark rows whose external tool is missing.
         $cases = $cases | Where-Object {
             switch -Wildcard ($_.Label) {
+                'farc-ucrt*'   { $haveFarcUcrt }
                 '7-Zip*'       { $have7z }
                 'WinRAR .zip*' { $haveWinrar }
                 'WinRAR .rar*' { $haveRar }
