@@ -250,11 +250,32 @@ double farc_now_sec(void) {
     return (double)now.QuadPart / (double)freq.QuadPart;
 }
 
+/* Default worker count: physical cores this process may run on. Compression keeps a
+ * core's execution units and L1/L2 busy, so a second SMT thread per core mostly adds
+ * contention. Falls back to the logical processor count. */
 int farc_get_cpu_count(void) {
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    int n = (int)si.dwNumberOfProcessors;
-    return n > 0 ? n : 1;
+    int logical = (int)si.dwNumberOfProcessors;
+    if (logical < 1) logical = 1;
+
+    DWORD_PTR allowed = 0, system_mask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system_mask) || allowed == 0) {
+        allowed = ~(DWORD_PTR)0; /* unknown (or several processor groups): no restriction */
+    }
+
+    int cores = 0;
+    DWORD len = 0;
+    GetLogicalProcessorInformation(NULL, &len);
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION *info =
+        len > 0 ? (SYSTEM_LOGICAL_PROCESSOR_INFORMATION *)malloc(len) : NULL;
+    if (info && GetLogicalProcessorInformation(info, &len)) {
+        for (size_t i = 0; i < len / sizeof(*info); i++) {
+            if (info[i].Relationship == RelationProcessorCore && (info[i].ProcessorMask & allowed)) cores++;
+        }
+    }
+    free(info);
+    return cores > 0 ? cores : logical;
 }
 
 /* ---------------- String & Unicode ---------------- */

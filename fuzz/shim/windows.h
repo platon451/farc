@@ -244,6 +244,15 @@ BOOL   FindClose(HANDLE h);
 BOOL QueryPerformanceCounter(LARGE_INTEGER *out);
 BOOL QueryPerformanceFrequency(LARGE_INTEGER *out);
 void GetSystemInfo(SYSTEM_INFO *out);
+typedef uintptr_t DWORD_PTR;
+typedef enum { RelationProcessorCore = 0 } LOGICAL_PROCESSOR_RELATIONSHIP;
+typedef struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION {
+    DWORD_PTR ProcessorMask;
+    LOGICAL_PROCESSOR_RELATIONSHIP Relationship;
+} SYSTEM_LOGICAL_PROCESSOR_INFORMATION;
+HANDLE GetCurrentProcess(void);
+BOOL GetProcessAffinityMask(HANDLE process, DWORD_PTR *process_mask, DWORD_PTR *system_mask);
+BOOL GetLogicalProcessorInformation(SYSTEM_LOGICAL_PROCESSOR_INFORMATION *buf, DWORD *len);
 BOOL FileTimeToLocalFileTime(const FILETIME *in, FILETIME *out);
 BOOL LocalFileTimeToFileTime(const FILETIME *in, FILETIME *out);
 BOOL FileTimeToDosDateTime(const FILETIME *in, WORD *out_date, WORD *out_time);

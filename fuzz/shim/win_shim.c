@@ -504,6 +504,19 @@ void GetSystemInfo(SYSTEM_INFO *out) {
     out->dwNumberOfProcessors = (DWORD)(n > 0 ? n : 1);
 }
 
+/* No topology under the shim: farc falls back to the logical processor count */
+HANDLE GetCurrentProcess(void) { return NULL; }
+BOOL GetProcessAffinityMask(HANDLE process, DWORD_PTR *process_mask, DWORD_PTR *system_mask) {
+    (void)process;
+    *process_mask = *system_mask = 0;
+    return FALSE;
+}
+BOOL GetLogicalProcessorInformation(SYSTEM_LOGICAL_PROCESSOR_INFORMATION *buf, DWORD *len) {
+    (void)buf;
+    *len = 0;
+    return FALSE;
+}
+
 static uint64_t filetime_to_unix64(const FILETIME *ft) {
     uint64_t v = ((uint64_t)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
     if (v <= 116444736000000000ull) return 0;

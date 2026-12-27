@@ -108,7 +108,7 @@ static void print_help(void) {
         "Options:\n"
         "  -l <N>              Compression level (ZIP/GZ/LZ4: 0..12 [def 6/6/0], ZST: 1..19 [def 3])\n"
         "  -m <method>         ZIP method: deflate (default), zstd (method 93), store\n"
-        "  -t <N>              Worker threads (default: %d logical cores)\n"
+        "  -t <N>              Worker threads (default: %d = available physical cores)\n"
         "  -o <dir>            Output directory for extract (default: current dir)\n"
         "  --glob <pattern>    Filter entries in 'l', 'grep', or selective 'x' (e.g. \"*.py\")\n"
         "  -C, --context <N>   Include N context lines before/after each 'grep' match\n"
