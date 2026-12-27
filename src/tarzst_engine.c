@@ -2299,23 +2299,25 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
 
     if (op == TAR_OP_LIST) {
         if (json_mode) {
-            fprintf(stdout, "{\"ok\":true,\"format\":\"%s\",\"seekable\":", fmt_str);
-            fputs(zr.parallel_seek ? "true" : "false", stdout);
-            fputs(",\"archive\":", stdout);
+            farc_json_begin();
+            farc_json_printf("{\"ok\":true,\"format\":\"%s\",\"seekable\":", fmt_str);
+            farc_json_puts(zr.parallel_seek ? "true" : "false");
+            farc_json_puts(",\"archive\":");
             farc_json_print_str(stdout, archive_path);
-            fputs(",\"entries\":[", stdout);
+            farc_json_puts(",\"entries\":[");
         } else {
             printf("%-4s %12s  %s\n", "Type", "Size", "Name");
             printf("---- ------------  ------------------------------\n");
         }
     } else if (op == TAR_OP_GREP && json_mode) {
-        fprintf(stdout, "{\"ok\":true,\"format\":\"%s\",\"seekable\":", fmt_str);
-        fputs(zr.parallel_seek ? "true" : "false", stdout);
-        fputs(",\"archive\":", stdout);
+        farc_json_begin();
+        farc_json_printf("{\"ok\":true,\"format\":\"%s\",\"seekable\":", fmt_str);
+        farc_json_puts(zr.parallel_seek ? "true" : "false");
+        farc_json_puts(",\"archive\":");
         farc_json_print_str(stdout, archive_path);
-        fputs(",\"pattern\":", stdout);
+        farc_json_puts(",\"pattern\":");
         farc_json_print_str(stdout, arg_str ? arg_str : "");
-        fputs(",\"matches\":[", stdout);
+        farc_json_puts(",\"matches\":[");
     }
 
     char *pax_path = NULL;
@@ -2408,10 +2410,10 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
                 total_raw += is_reg ? size : 0;
                 if (max_lim == 0 || shown_count < max_lim) {
                     if (json_mode) {
-                        if (shown_count > 0) fputc(',', stdout);
-                        fputs("{\"name\":", stdout);
+                        if (shown_count > 0) farc_json_putc(',');
+                        farc_json_puts("{\"name\":");
                         farc_json_print_str(stdout, name);
-                        fprintf(stdout, ",\"is_dir\":%s,\"size\":%llu}",
+                        farc_json_printf(",\"is_dir\":%s,\"size\":%llu}",
                                 is_dir ? "true" : "false",
                                 (unsigned long long)(is_reg ? size : 0));
                     } else {
@@ -2433,8 +2435,7 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
             if (is_reg && farc_arc_path_match(name, arg_str)) {
                 if (size > (512ULL * 1024ULL * 1024ULL)) {
                     farc_set_error("entry '%s' exceeds 512 MB in-memory cat limit", name);
-                    if (json_mode) farc_emit_json_error("entry exceeds 512 MB in-memory cat limit");
-                    else farc_err("farc: entry '%s' exceeds 512 MB in-memory cat limit\n", name);
+                    if (!json_mode) farc_err("farc: entry '%s' exceeds 512 MB in-memory cat limit\n", name);
                     rc = -1;
                     break;
                 }
@@ -2479,15 +2480,15 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
                                 } else {
                                     size_t cap_len = FARC_MIN(tlen, (size_t)400);
                                     if (json_mode) {
-                                        if (match_count > 0) fputc(',', stdout);
-                                        fputs("{\"file\":", stdout);
+                                        if (match_count > 0) farc_json_putc(',');
+                                        farc_json_puts("{\"file\":");
                                         farc_json_print_str(stdout, name);
-                                        fprintf(stdout, ",\"line\":%llu,\"text\":", (unsigned long long)line_no);
+                                        farc_json_printf(",\"line\":%llu,\"text\":", (unsigned long long)line_no);
                                         farc_json_print_str_n(stdout, (const char *)(buf + cur), cap_len);
                                         if (ctx_lines > 0) {
                                             farc_emit_grep_context_json(stdout, buf, slen, cur, line_end, ctx_lines);
                                         }
-                                        fputc('}', stdout);
+                                        farc_json_putc('}');
                                     } else {
                                         if (ctx_lines > 0) {
                                             farc_emit_grep_context_text(stdout, name, buf, slen, cur, line_end,
@@ -2644,10 +2645,15 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
         if (small_pool_finish(&spool) != 0) rc = -1;
     }
 
-    if (op == TAR_OP_LIST && rc == 0) {
+    if (rc != 0 && json_mode && op == TAR_OP_CAT) {
+        farc_emit_json_error("archive is truncated or corrupt");
+    } else if (rc != 0 && json_mode && (op == TAR_OP_LIST || op == TAR_OP_GREP)) {
+        farc_json_end(false, "archive is truncated or corrupt");
+    } else if (op == TAR_OP_LIST && rc == 0) {
         if (json_mode) {
-            fprintf(stdout, "],\"total_entries\":%zu,\"shown_entries\":%zu,\"truncated\":%s,\"total_raw_bytes\":%llu}\n",
+            farc_json_printf("],\"total_entries\":%zu,\"shown_entries\":%zu,\"truncated\":%s,\"total_raw_bytes\":%llu}\n",
                     entry_count, shown_count, truncated ? "true" : "false", (unsigned long long)total_raw);
+            farc_json_end(true, NULL);
         } else {
             if (truncated) printf("... (%zu more entries omitted)\n", entry_count - shown_count);
             printf("---- ------------  ------------------------------\n");
@@ -2655,13 +2661,14 @@ static int tarzst_walk(const char *archive_path, const char *out_dir,
         }
     } else if (op == TAR_OP_GREP && rc == 0 && json_mode) {
         double dt_ms = (farc_now_sec() - t0) * 1000.0;
-        fprintf(stdout, "],\"matches_found\":%zu,\"files_scanned\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
+        farc_json_printf("],\"matches_found\":%zu,\"files_scanned\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
                 match_count, files_scanned, truncated ? "true" : "false", dt_ms);
+        farc_json_end(true, NULL);
     } else if (op == TAR_OP_CAT && !cat_found && rc == 0) {
         if (json_mode) {
-            fputs("{\"ok\":false,\"error\":\"entry not found\",\"file\":", stdout);
+            farc_json_puts("{\"ok\":false,\"error\":\"entry not found\",\"file\":");
             farc_json_print_str(stdout, arg_str ? arg_str : "");
-            fputs("}\n", stdout);
+            farc_json_puts("}\n");
         } else {
             farc_err("farc: entry '%s' not found in '%s'\n", arg_str ? arg_str : "", archive_path);
         }
@@ -2930,11 +2937,13 @@ static int single_file_cat(const char *archive_path, const farc_opts *opts, farc
             }
         }
         if (rc == 0) {
-            fputs("{\"ok\":true,\"file\":", stdout);
+            farc_json_puts("{\"ok\":true,\"file\":");
             farc_json_print_str(stdout, archive_path);
-            fprintf(stdout, ",\"returned_bytes\":%zu,\"content\":", len);
+            farc_json_printf(",\"returned_bytes\":%zu,\"content\":", len);
             farc_json_print_str_n(stdout, (const char *)acc, len);
-            fputs("}\n", stdout);
+            farc_json_puts("}\n");
+        } else {
+            farc_emit_json_error("failed to read compressed file");
         }
         free(acc);
         zst_reader_free(&zr);
@@ -3169,11 +3178,11 @@ static int seek_parallel_grep_file(const char *archive_path, const uint8_t *mmap
     int rc = (farc_atomic_load_long(&ctx.errors) > 0) ? -1 : 0;
     if (rc == 0) {
         if (json_mode) {
-            fputs("{\"ok\":true,\"format\":\"zst\",\"seekable\":true,\"archive\":", stdout);
+            farc_json_puts("{\"ok\":true,\"format\":\"zst\",\"seekable\":true,\"archive\":");
             farc_json_print_str(stdout, archive_path);
-            fputs(",\"pattern\":", stdout);
+            farc_json_puts(",\"pattern\":");
             farc_json_print_str(stdout, pattern);
-            fputs(",\"matches\":[", stdout);
+            farc_json_puts(",\"matches\":[");
         }
 
         uint64_t base_line = 1;
@@ -3211,10 +3220,10 @@ static int seek_parallel_grep_file(const char *archive_path, const uint8_t *mmap
                             } else {
                                 size_t cap_len = FARC_MIN(blen, (size_t)400);
                                 if (json_mode) {
-                                    if (match_count > 0) fputc(',', stdout);
-                                    fprintf(stdout, "{\"line\":%llu,\"text\":", (unsigned long long)base_line);
+                                    if (match_count > 0) farc_json_putc(',');
+                                    farc_json_printf("{\"line\":%llu,\"text\":", (unsigned long long)base_line);
                                     farc_json_print_str_n(stdout, (const char *)carry, cap_len);
-                                    fputc('}', stdout);
+                                    farc_json_putc('}');
                                 } else {
                                     printf("%llu:", (unsigned long long)base_line);
                                     fwrite(carry, 1, cap_len, stdout);
@@ -3236,10 +3245,10 @@ static int seek_parallel_grep_file(const char *archive_path, const uint8_t *mmap
                 }
                 uint64_t lno = base_line + r->hits[h].rel_line;
                 if (json_mode) {
-                    if (match_count > 0) fputc(',', stdout);
-                    fprintf(stdout, "{\"line\":%llu,\"text\":", (unsigned long long)lno);
+                    if (match_count > 0) farc_json_putc(',');
+                    farc_json_printf("{\"line\":%llu,\"text\":", (unsigned long long)lno);
                     farc_json_print_str_n(stdout, r->hits[h].text, r->hits[h].len);
-                    fputc('}', stdout);
+                    farc_json_putc('}');
                 } else {
                     printf("%llu:", (unsigned long long)lno);
                     fwrite(r->hits[h].text, 1, r->hits[h].len, stdout);
@@ -3268,10 +3277,10 @@ static int seek_parallel_grep_file(const char *archive_path, const uint8_t *mmap
                 else {
                     size_t cap_len = FARC_MIN(carry_len, (size_t)400);
                     if (json_mode) {
-                        if (match_count > 0) fputc(',', stdout);
-                        fprintf(stdout, "{\"line\":%llu,\"text\":", (unsigned long long)base_line);
+                        if (match_count > 0) farc_json_putc(',');
+                        farc_json_printf("{\"line\":%llu,\"text\":", (unsigned long long)base_line);
                         farc_json_print_str_n(stdout, (const char *)carry, cap_len);
-                        fputc('}', stdout);
+                        farc_json_putc('}');
                     } else {
                         printf("%llu:", (unsigned long long)base_line);
                         fwrite(carry, 1, cap_len, stdout);
@@ -3285,7 +3294,7 @@ static int seek_parallel_grep_file(const char *archive_path, const uint8_t *mmap
 
         if (json_mode) {
             double dt_ms = (farc_now_sec() - t0) * 1000.0;
-            fprintf(stdout, "],\"matches_found\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
+            farc_json_printf("],\"matches_found\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
                     match_count, truncated ? "true" : "false", dt_ms);
         }
     } else if (json_mode) {
@@ -3358,13 +3367,14 @@ static int single_file_grep(const char *archive_path, const char *pattern,
     size_t needle_len = strlen(pattern);
 
     if (json_mode) {
-        fprintf(stdout, "{\"ok\":true,\"format\":\"%s\",\"seekable\":", fmt_str);
-        fputs(zr.parallel_seek ? "true" : "false", stdout);
-        fputs(",\"archive\":", stdout);
+        farc_json_begin();
+        farc_json_printf("{\"ok\":true,\"format\":\"%s\",\"seekable\":", fmt_str);
+        farc_json_puts(zr.parallel_seek ? "true" : "false");
+        farc_json_puts(",\"archive\":");
         farc_json_print_str(stdout, archive_path);
-        fputs(",\"pattern\":", stdout);
+        farc_json_puts(",\"pattern\":");
         farc_json_print_str(stdout, pattern);
-        fputs(",\"matches\":[", stdout);
+        farc_json_puts(",\"matches\":[");
     }
 
     size_t carry_cap = 65536, carry_len = 0;
@@ -3441,10 +3451,10 @@ static int single_file_grep(const char *archive_path, const char *pattern,
                 } else {
                     size_t cap_len = FARC_MIN(line_len, (size_t)400);
                     if (json_mode) {
-                        if (match_count > 0) fputc(',', stdout);
-                        fprintf(stdout, "{\"line\":%llu,\"text\":", (unsigned long long)line_no);
+                        if (match_count > 0) farc_json_putc(',');
+                        farc_json_printf("{\"line\":%llu,\"text\":", (unsigned long long)line_no);
                         farc_json_print_str_n(stdout, (const char *)line_ptr, cap_len);
-                        fputc('}', stdout);
+                        farc_json_putc('}');
                     } else {
                         printf("%llu:", (unsigned long long)line_no);
                         fwrite(line_ptr, 1, cap_len, stdout);
@@ -3467,10 +3477,10 @@ static int single_file_grep(const char *archive_path, const char *pattern,
             } else {
                 size_t cap_len = FARC_MIN(carry_len, (size_t)400);
                 if (json_mode) {
-                    if (match_count > 0) fputc(',', stdout);
-                    fprintf(stdout, "{\"line\":%llu,\"text\":", (unsigned long long)line_no);
+                    if (match_count > 0) farc_json_putc(',');
+                    farc_json_printf("{\"line\":%llu,\"text\":", (unsigned long long)line_no);
                     farc_json_print_str_n(stdout, (const char *)carry, cap_len);
-                    fputc('}', stdout);
+                    farc_json_putc('}');
                 } else {
                     printf("%llu:", (unsigned long long)line_no);
                     fwrite(carry, 1, cap_len, stdout);
@@ -3483,9 +3493,10 @@ static int single_file_grep(const char *archive_path, const char *pattern,
 
     if (rc == 0 && json_mode) {
         double dt_ms = (farc_now_sec() - t0) * 1000.0;
-        fprintf(stdout, "],\"matches_found\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
+        farc_json_printf("],\"matches_found\":%zu,\"truncated\":%s,\"elapsed_ms\":%.2f}\n",
                 match_count, truncated ? "true" : "false", dt_ms);
     }
+    if (json_mode) farc_json_end(rc == 0, "failed to read compressed file");
 
     free(carry);
     zst_reader_free(&zr);

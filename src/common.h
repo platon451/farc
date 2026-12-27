@@ -155,6 +155,13 @@ bool farc_is_directory(const char *path_utf8);
 /* AI-Agent helpers: JSON escaping, binary detection, line slicing, fast search */
 void farc_json_print_str(FILE *f, const char *s);
 void farc_json_print_str_n(FILE *f, const char *s, size_t n);
+/* Streamed --json output: between begin and end, stdout JSON is held in memory so
+ * that a failure half-way emits one {"ok":false,...} line, not a cut-off object. */
+void farc_json_begin(void);
+void farc_json_end(bool ok, const char *fallback);
+void farc_json_puts(const char *s);
+void farc_json_putc(char ch);
+void farc_json_printf(const char *fmt, ...); /* short fragments only (< 512 bytes) */
 bool farc_is_binary_buf(const uint8_t *buf, size_t len);
 void farc_emit_cat_output(const char *entry_name, const uint8_t *buf, size_t len,
                           const farc_opts *opts);
