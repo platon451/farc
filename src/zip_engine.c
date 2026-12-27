@@ -1203,8 +1203,9 @@ int farc_zip_cat(const char *archive_path, const char *entry_path, const farc_op
     int rc = zip_decompress_to_mem(&zr, found, ld, zd, NULL, 0, &data, &valloc);
     if (rc == 0) {
         farc_emit_cat_output(found->name_utf8, data, (size_t)found->uncomp_size, opts);
-    } else if (!opts || !opts->json_mode) {
+    } else {
         farc_err("farc: failed to decompress '%s'\n", found->name_utf8);
+        if (opts && opts->json_mode) farc_emit_json_error("failed to decompress entry");
     }
     if (valloc) VirtualFree((void *)data, 0, MEM_RELEASE);
     if (ld) libdeflate_free_decompressor(ld);

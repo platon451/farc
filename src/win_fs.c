@@ -2,6 +2,61 @@
 #include <ctype.h>
 #include <stdarg.h>
 
+/* ---------------- Transactional JSON Output ---------------- */
+
+static struct {
+    char *p;
+    size_t len, cap;
+    bool active, oom;
+} g_json;
+
+static void json_write(FILE *f, const char *s, size_t n) {
+    if (!g_json.active || f != stdout) {
+        fwrite(s, 1, n, f);
+        return;
+    }
+    if (g_json.oom) return;
+    if (n > g_json.cap - g_json.len) {
+        size_t ncap = FARC_MAX(g_json.cap * 2, g_json.len + n);
+        ncap = FARC_MAX(ncap, (size_t)65536);
+        char *np = (char *)realloc(g_json.p, ncap);
+        if (!np) { g_json.oom = true; return; }
+        g_json.p = np;
+        g_json.cap = ncap;
+    }
+    memcpy(g_json.p + g_json.len, s, n);
+    g_json.len += n;
+}
+
+void farc_json_begin(void) {
+    memset(&g_json, 0, sizeof(g_json));
+    g_json.active = true;
+}
+
+void farc_json_end(bool ok, const char *fallback) {
+    g_json.active = false;
+    if (ok && g_json.oom) {
+        farc_set_error("out of memory building JSON output");
+        ok = false;
+    }
+    if (ok) fwrite(g_json.p, 1, g_json.len, stdout);
+    else farc_emit_json_error(fallback);
+    free(g_json.p);
+    memset(&g_json, 0, sizeof(g_json));
+}
+
+void farc_json_puts(const char *s) { json_write(stdout, s, strlen(s)); }
+void farc_json_putc(char ch) { json_write(stdout, &ch, 1); }
+
+void farc_json_printf(const char *fmt, ...) {
+    char tmp[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n > 0) json_write(stdout, tmp, FARC_MIN((size_t)n, sizeof(tmp) - 1));
+}
+
 /* ---------------- Thread-Safe Diagnostic Capture ---------------- */
 
 static volatile LONG g_last_err_set = 0;
@@ -116,12 +171,12 @@ void farc_emit_grep_context_json(FILE *f, const uint8_t *buf, size_t len,
         nb++;
         p = s;
     }
-    fputs(",\"before\":[", f);
+    json_write(f, ",\"before\":[", sizeof(",\"before\":[") - 1);
     for (int i = nb - 1; i >= 0; i--) {
-        if (i < nb - 1) fputc(',', f);
+        if (i < nb - 1) json_write(f, ",", 1);
         farc_json_print_str_n(f, (const char *)(buf + b_starts[i]), b_lens[i]);
     }
-    fputs("],\"after\":[", f);
+    json_write(f, "],\"after\":[", sizeof("],\"after\":[") - 1);
     size_t a_pos = (line_end_off < len && buf[line_end_off] == '\n') ? (line_end_off + 1) : len;
     int na = 0;
     while (na < ctx_n && a_pos < len) {
@@ -129,12 +184,12 @@ void farc_emit_grep_context_json(FILE *f, const uint8_t *buf, size_t len,
         size_t a_end = nl ? (size_t)(nl - buf) : len;
         size_t l = a_end - a_pos;
         if (l > 0 && buf[a_pos + l - 1] == '\r') l--;
-        if (na > 0) fputc(',', f);
+        if (na > 0) json_write(f, ",", 1);
         farc_json_print_str_n(f, (const char *)(buf + a_pos), FARC_MIN(l, (size_t)400));
         na++;
         a_pos = nl ? (a_end + 1) : len;
     }
-    fputc(']', f);
+    json_write(f, "]", 1);
 }
 
 void farc_emit_grep_context_text(FILE *f, const char *file_prefix, const uint8_t *buf, size_t len,
@@ -1209,31 +1264,34 @@ void farc_bw_free(farc_buf_writer *bw) {
 /* ---------------- AI-Agent Helpers (JSON, cat slicing, fast grep) ---------------- */
 
 void farc_json_print_str_n(FILE *f, const char *s, size_t n) {
-    fputc('"', f);
+    json_write(f, "\"", 1);
+    size_t run = 0; /* start of the pending run of bytes that need no escaping */
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
+        char esc[8];
         switch (c) {
-            case '"':  fputs("\\\"", f); break;
-            case '\\': fputs("\\\\", f); break;
-            case '\b': fputs("\\b", f); break;
-            case '\f': fputs("\\f", f); break;
-            case '\n': fputs("\\n", f); break;
-            case '\r': fputs("\\r", f); break;
-            case '\t': fputs("\\t", f); break;
+            case '"':  strcpy(esc, "\\\""); break;
+            case '\\': strcpy(esc, "\\\\"); break;
+            case '\b': strcpy(esc, "\\b"); break;
+            case '\f': strcpy(esc, "\\f"); break;
+            case '\n': strcpy(esc, "\\n"); break;
+            case '\r': strcpy(esc, "\\r"); break;
+            case '\t': strcpy(esc, "\\t"); break;
             default:
-                if (c < 0x20) {
-                    fprintf(f, "\\u%04x", (unsigned)c);
-                } else {
-                    fputc((int)c, f);
-                }
+                if (c >= 0x20) continue;
+                snprintf(esc, sizeof(esc), "\\u%04x", (unsigned)c);
                 break;
         }
+        if (i > run) json_write(f, s + run, i - run);
+        json_write(f, esc, strlen(esc));
+        run = i + 1;
     }
-    fputc('"', f);
+    if (n > run) json_write(f, s + run, n - run);
+    json_write(f, "\"", 1);
 }
 
 void farc_json_print_str(FILE *f, const char *s) {
-    if (!s) { fputs("\"\"", f); return; }
+    if (!s) { json_write(f, "\"\"", 2); return; }
     farc_json_print_str_n(f, s, strlen(s));
 }
 
