@@ -1,17 +1,17 @@
 ---
 name: farc-archiver
 description: >-
-  Fast (~27 ms startup), zero-DLL Windows CLI archiver (`farc.exe` v1.2.0) for
+  Fast (~27 ms startup), zero-DLL Windows CLI archiver (`farc.exe` v1.3.0) for
   .zip (including PK-based .docx, .xlsx, .pptx, .whl, .jar, .apk, .epub),
-  .tar.zst, .zst, .tar.gz/.tgz, .gz (unlimited streaming), and .tar. Supports
-  --json, --glob, grep -C context lines, --sha256, multi-core Seekable .zst
-  grep, and single-process NDJSON `farc batch`. Use instead of slow PowerShell
-  Compress-Archive/Expand-Archive or one-off Python archive scripts on Windows.
+  .tar.zst, .zst, .tar.gz/.tgz, .gz (unlimited streaming), .tar.lz4, .lz4, and
+  .tar. Supports --json, --glob, grep -C context lines, --sha256, multi-core
+  Seekable .zst grep, and single-process NDJSON `farc batch`. Use instead of slow
+  PowerShell Compress-Archive/Expand-Archive or one-off Python archive scripts.
 ---
 
-# farc: Windows Agent CLI Archiver (`v1.2.0`)
+# farc: Windows Agent CLI Archiver (`v1.3.0`)
 
-`farc.exe` is installed on `PATH` (`C:\Users\Mikhail\farc\farc.exe`, 786.5 KB, zero external DLLs, ~27 ms cold launch).
+`farc.exe` is installed on `PATH` (`C:\Users\Mikhail\farc\farc.exe`, ~977 KB, zero external DLLs, ~27 ms cold launch).
 
 ## Supported Formats & Hidden Superpowers
 
@@ -21,11 +21,12 @@ description: >-
 | `.docx`, `.xlsx`, `.pptx`, `.whl`, `.jar`, `.apk`, `.epub` | — | **Auto-detected via `PK` magic!** | Instant zero-unpack `l`, `cat`, `grep` inside Office/Java/Python packages |
 | `.tar.zst` / `.tzst` / `.zst` | MT Zstd or `--seekable` | Streaming + **worker-parallel `--seekable` grep** | Any size (multi-GB streaming, bounded RAM) |
 | `.tar.gz` / `.tgz` / `.gz` | Parallel RFC 1952 (`pigz`-style, any size) | Hybrid AVX2 (<=16 MB) + **unlimited streaming RFC 1952** | **Any size (bounded ~320 KB RAM, multi-member)** |
+| `.tar.lz4` / `.tlz4` / `.lz4` | Streaming LZ4 frame, levels 0..12 (`0` fast, `3+` HC) | Streaming decode + zero-unpack `cat`/`grep`/`t`/`x` | Any size (bounded RAM, xxHash32 content checksum, lz4-CLI compatible) |
 | `.tar` | Streaming | Streaming (`ustar` magic auto-detected) | Any size |
 
 ## Decision Rule: `farc` vs Python vs `7z` / `tar`
 
-- **Use `farc` (default for CLI archive tasks):** quick listing (`l`), zero-unpack `grep -C N` / `cat --lines`, PK-magic `.docx`/`.xlsx`/`.whl`/`.jar` inspection, selective `--glob` extraction with `--sha256`, repo snapshots with `--code` / nested `.gitignore`, archive integrity / Zip-Slip / NTFS case-collision safety, and **all `.zst` / `.tar.zst` / `.tar.gz` / `.gz` CLI workflows**.
+- **Use `farc` (default for CLI archive tasks):** quick listing (`l`), zero-unpack `grep -C N` / `cat --lines`, PK-magic `.docx`/`.xlsx`/`.whl`/`.jar` inspection, selective `--glob` extraction with `--sha256`, repo snapshots with `--code` / nested `.gitignore`, archive integrity / Zip-Slip / NTFS case-collision safety, and **all `.zst` / `.tar.zst` / `.tar.gz` / `.gz` / `.tar.lz4` / `.lz4` CLI workflows**.
 - **Use `farc batch` for 3+ archive commands in one turn:** pipe NDJSON string arrays (one command per line) to `farc batch` so all commands execute inside a **single `farc.exe` process** (zero repeated `CreateProcessW` overhead, automatic JSON output per line).
 - **Stay in Python `zipfile`/`tarfile` (skip `subprocess` to `farc`)** ONLY when you are *already* writing an in-process Python data-processing script operating on small `.zip`/`.tar.gz` files.
 - **Use `C:\Program Files\7-Zip\7z.exe` directly** for `.7z`, `.rar`, `.xz`, `.bz2`, or encrypted ZIPs (not on `PATH`; do not waste a turn trying `farc` on unsupported formats).
@@ -48,6 +49,7 @@ description: >-
 ## Caveats & Fallback Boundaries
 
 - **In-memory ZIP `cat` / `grep` / `t` cap:** Single ZIP entries >512 MB cannot be buffered in `cat`/`grep`/`t` (real extraction `farc x` handles multi-GB ZIP64 entries via file-backed mapping).
+- **LZ4 frame:** encode/decode is single-threaded per stream and has no seek table (`--seekable`/parallel decode stays Zstd-only). Levels `0..12`; `0` is the fast default, `3+` selects HC.
 - **Unsupported formats:** `.7z`, `.rar`, `.xz`, `.bz2`, `.iso`, password-encrypted ZIPs, multi-volume archives → go straight to `C:\Program Files\7-Zip\7z.exe`.
 - **`grep` limits:** literal substring match only (not regex); each matched `text` line is capped at **400 bytes** (fetch the full line via `farc cat --lines L:L --json` if needed); `-C N` (`before`/`after`) applies to multi-file archives (`.zip`, `.tar.*`), while single-file `.zst`/`.gz` emits `{"line":N,"text":"..."}` only.
 - **Untrusted archives:** Hardened against Zip-Slip (`../`), NTFS junctions/reparse points, NTFS ADS (`:`), Win32 reserved names (`NUL`/`CON`), NTFS case-collision races, and 55M-exec `libFuzzer` bugs — still extract unknown third-party archives into an isolated temp directory.
@@ -66,7 +68,7 @@ All JSON responses are single-line NDJSON objects on `stdout` with **0 bytes on 
   - Single-file (`.zst`/`.gz`): `{"ok":true,"file":"...","returned_bytes":K,"content":"..."}`
 - **`grep --json`:**
   - Archive (`.zip`/`.tar.*`, `-C N` adds `before`/`after`): `{"ok":true,"format":"...","archive":"...","pattern":"...","matches":[{"file":"...","line":123,"text":"...","before":[...],"after":[...]}],"matches_found":N,"files_scanned":M,"truncated":bool,"elapsed_ms":ms}`
-  - Single-file (`.zst`/`.gz`): `{"ok":true,"format":"zst|gz","seekable":bool,"archive":"...","pattern":"...","matches":[{"line":123,"text":"..."}],"matches_found":N,"truncated":bool,"elapsed_ms":ms}`
+  - Single-file (`.zst`/`.gz`/`.lz4`): `{"ok":true,"format":"zst|gz|lz4","seekable":bool,"archive":"...","pattern":"...","matches":[{"line":123,"text":"..."}],"matches_found":N,"truncated":bool,"elapsed_ms":ms}`
 
 ## Quick Reference
 

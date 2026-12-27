@@ -844,6 +844,59 @@ if (!$SkipTests) {
     }
     Write-Host "  [PASS] Single-file parallel .gz (>2.5 MB), grep line #42000 & multi-member .gz" -ForegroundColor Green
 
+    # 19b2. LZ4 frame format: single-file .lz4 + .tar.lz4 (create/list/cat/grep/test/extract)
+    $lzSrc = "$work\lz4_big.log"
+    $sbLz = New-Object Text.StringBuilder
+    for ($li = 1; $li -le 60000; $li++) {
+        $tag = if ($li -eq 42000) { 'LZ4_NEEDLE_42K' } else { 'info_ok' }
+        [void]$sbLz.Append("2026-12-27 row=$li tag=$tag payload=lz4`n")
+    }
+    [IO.File]::WriteAllText($lzSrc, $sbLz.ToString(), [Text.UTF8Encoding]::new($false))
+    $lzArc = "$work\lz4_big.log.lz4"
+    & $farc a -q -l 3 $lzArc $lzSrc
+    if ($LASTEXITCODE -ne 0) { throw "farc single-file .lz4 pack failed" }
+    & $farc t -q $lzArc
+    if ($LASTEXITCODE -ne 0) { throw "farc t .lz4 failed" }
+    & $farc x -q $lzArc -o "$work\lz4_out"
+    if ((Get-FileHash $lzSrc -Algorithm SHA256).Hash -ne (Get-FileHash "$work\lz4_out\lz4_big.log" -Algorithm SHA256).Hash) {
+        throw "Single-file .lz4 roundtrip SHA-256 mismatch"
+    }
+    $lzGrep = (& $farc grep --json $lzArc "LZ4_NEEDLE_42K") | ConvertFrom-Json
+    if (!$lzGrep.ok -or $lzGrep.format -ne 'lz4' -or $lzGrep.matches_found -ne 1 -or $lzGrep.matches[0].line -ne 42000) {
+        throw "farc grep --json on .lz4 failed"
+    }
+    $lzCat = (& $farc cat --lines 2:2 --json $lzArc) | ConvertFrom-Json
+    if (!$lzCat.ok -or $lzCat.content -notmatch 'row=2 ') { throw "farc cat --lines on .lz4 failed" }
+    & $farc a -q -l 9 "$work\lz4_hc.lz4" $lzSrc
+    & $farc a -q -l 0 "$work\lz4_fast.lz4" $lzSrc
+    if ((Get-Item "$work\lz4_hc.lz4").Length -ge (Get-Item "$work\lz4_fast.lz4").Length) {
+        throw "LZ4 -l 9 should compress better than -l 0"
+    }
+    $tlzArc = "$work\farc_test.tar.lz4"
+    & $farc a -q $tlzArc $src
+    if ($LASTEXITCODE -ne 0) { throw "farc .tar.lz4 pack failed" }
+    & $farc t -q $tlzArc
+    if ($LASTEXITCODE -ne 0) { throw "farc t .tar.lz4 failed" }
+    & $farc x -q $tlzArc -o "$work\ext_tlz"
+    Assert-TreeEqual $src "$work\ext_tlz\corpus" "farc .tar.lz4 -> farc extract"
+    $tlzList = (& $farc l --json --max 3 $tlzArc) | ConvertFrom-Json
+    if (!$tlzList.ok -or $tlzList.format -ne 'tar.lz4') { throw "farc l --json on .tar.lz4 failed" }
+    $tlzGrep = (& $farc grep --json --max 1 $tlzArc "items") | ConvertFrom-Json
+    if (!$tlzGrep.ok -or $tlzGrep.matches_found -ne 1) { throw "farc grep on .tar.lz4 failed" }
+    # Corrupt frame rejected cleanly (JSON error, exit 1, 0-byte stderr)
+    $badLz = "$work\corrupt.lz4"
+    $lb = [IO.File]::ReadAllBytes($lzArc)
+    $lb[[int]($lb.Length / 2)] = $lb[[int]($lb.Length / 2)] -bxor 0xFF
+    [IO.File]::WriteAllBytes($badLz, $lb)
+    $ErrorActionPreference = 'Continue'
+    $badLzJson = (& $farc t --json $badLz 2>$null | Out-String); $ecBadLz = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    $blObj = $badLzJson | ConvertFrom-Json
+    if ($ecBadLz -ne 1 -or $blObj.ok -or !($blObj.error -match 'lz4')) {
+        throw "Corrupt .lz4 JSON error check failed: exit=$ecBadLz json=$badLzJson"
+    }
+    Write-Host "  [PASS] LZ4 frame: single-file .lz4, .tar.lz4, levels, cat/grep & corruption detection" -ForegroundColor Green
+
     # 19c. Uncompressed streaming .tar + ustar magic auto-detect
     $rawTarArc = "$work\farc_raw.tar"
     & $farc a -q $rawTarArc $src

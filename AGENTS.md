@@ -1,8 +1,8 @@
 # AGENTS.md
 
 farc is a Windows-only C11 CLI archiver built as one small static `farc.exe` with
-vendored `libdeflate` + `zstd`. User-facing docs: `README.md`; agent-facing CLI/JSON
-usage: `SKILL.md`.
+vendored `libdeflate` + `zstd` + `lz4`. User-facing docs: `README.md`; agent-facing
+CLI/JSON usage: `SKILL.md`.
 
 ## Shell tooling
 
@@ -37,11 +37,12 @@ usage: `SKILL.md`.
   pool (`JOBS=N`, default `nproc`): a cold UCRT build is ~13 s here vs ~47 s
   sequential. `build.sh`, `build-fast.sh`, and `build.ps1` are still sequential.
 - The build emits `farc.exe` at the repo root, with objects and
-  `libdeflate.a` / `libzstd.a` under `build/` (both gitignored).
-- The static libs are cached: if `build\libdeflate.a` / `build\libzstd.a` exist,
-  `third_party/` is **not** recompiled. After editing anything under `third_party/`
-  or the per-file flags, add `-RebuildLibs` (PowerShell) or `./build.sh -RebuildLibs`
-  / `REBUILD_LIBS=1 ./build.sh` (bash), or you will silently test stale codec code.
+  `libdeflate.a` / `libzstd.a` / `liblz4.a` under `build/` (both gitignored).
+- The static libs are cached: if `build\libdeflate.a` / `build\libzstd.a` /
+  `build\liblz4.a` exist, `third_party/` is **not** recompiled. After editing
+  anything under `third_party/` or the per-file flags, add `-RebuildLibs`
+  (PowerShell) or `./build.sh -RebuildLibs` / `REBUILD_LIBS=1 ./build.sh` (bash),
+  or you will silently test stale codec code.
   The UCRT libs under `build/ucrt/` have their own `./build-ucrt.sh -RebuildLibs`.
 - Source lists are hardcoded in every build script (`build.ps1` `$appSrc`,
   `build.sh`, `build-fast.sh`, `build-ucrt.sh`, `fuzz/build.sh`). Adding a
@@ -82,8 +83,10 @@ usage: `SKILL.md`.
 - Every parser fix must ship a minimized reproducer in `fuzz/crashes_regress/`
   named `<target>-<desc>.<ext>`; the filename prefix picks the replay binary
   (`zip-`, `tarzst-`, `zst-`, `helpers-`). `test_and_bench.ps1` replays these too.
-- `third_party/` is treated as trusted upstream: crashes whose top frame is there
-  are out of scope unless farc passed bad bounds.
+- `third_party/` is treated as trusted upstream (libdeflate, zstd, lz4): crashes
+  whose top frame is there are out of scope unless farc passed bad bounds.
+- `third_party/lz4` is vendored from the lz4 `dev` branch (see its `UPSTREAM`
+  file); add `-Ithird_party/lz4` when compiling anything that includes `lz4frame.h`.
 - Note: `patches/libdeflate_sync_flush.patch` is **already applied** to the vendored
   `third_party/libdeflate` (`libdeflate_deflate_compress_sync` is used for parallel
   Deflate). Don't re-apply it or replace the tree with pristine upstream.
@@ -94,9 +97,10 @@ usage: `SKILL.md`.
   platform layer plus shared helpers (UTF-8↔UTF-16, path sanitize, scanning,
   junction/reparse checks, buffered I/O, glob/memmem, error+JSON helpers, CRC32
   combine). `src/zip_engine.c` — ZIP. `src/tarzst_engine.c` — TAR, `.tar.zst`,
-  `.zst`, seekable zstd, `.gz`, raw `.tar`, including the `farc_gz_*` entrypoints.
-  `src/gz_stream.c` — streaming RFC 1951/1952 inflate decoder for large `.gz`.
-  `src/sha256.c` — SHA-256.
+  `.zst`, seekable zstd, `.tar.gz`, `.gz`, `.tar.lz4`, `.lz4`, raw `.tar`, including
+  the `farc_gz_*` / `farc_lz4_*` entrypoints and the shared
+  `zst_writer`/`zst_reader` codec switch. `src/gz_stream.c` — streaming RFC 1951/1952
+  inflate decoder for large `.gz`. `src/sha256.c` — SHA-256.
 - All file I/O goes through Win32 handles (no `fopen`); internally strings are UTF-8
   and are widened via `farc_utf8_to_wide_path` (adds `\\?\` for long paths). Keep OS
   calls inside `win_fs.c`; a POSIX port is the planned next step.
