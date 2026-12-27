@@ -918,6 +918,42 @@ if (!$SkipTests) {
             if ($ext -ne '.tar.lz4' -and (Test-Path "$work\cut_out\cut_$keep")) { throw "Truncated $ext left partial output" }
         }
     }
+    # l/grep/cat --json on damaged archives: exactly one {"ok":false} line, nothing before it
+    $badZip = "$work\bad_cat.zip"
+    & $farc a -q $badZip $lzSrc
+    foreach ($good in @($lzArc, $zsTr, $tlzArc, $badZip)) {
+        $gb = [IO.File]::ReadAllBytes($good)
+        $isTar = $good -eq $tlzArc
+        if ($good -eq $badZip) { $gb[2000] = $gb[2000] -bxor 0xFF; $gb[2001] = $gb[2001] -bxor 0xFF }
+        else { $gb = [byte[]]$gb[0..([int]($gb.Length / 2))] }
+        $dmg = "$work\json_dmg" + $(if ($isTar) { '.tar.lz4' } else { [IO.Path]::GetExtension($good) })
+        [IO.File]::WriteAllBytes($dmg, $gb)
+        $cmds = @()
+        if ($good -eq $badZip) { $cmds += , @('cat', '--json', $dmg, 'lz4_big.log') }
+        else { $cmds += , @('grep', '--json', $dmg, 'e') }
+        if ($isTar) { $cmds += , @('l', '--json', $dmg) }
+        elseif ($good -ne $badZip) { $cmds += , @('cat', '--json', $dmg) }
+        foreach ($cargs in $cmds) {
+            $ErrorActionPreference = 'Continue'
+            $jl = @(& $farc @cargs 2>$null); $ecJ = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($ecJ -ne 1 -or $jl.Count -ne 1 -or !$jl[0].StartsWith('{"ok":false,"error":') -or !($jl[0] | ConvertFrom-Json).error) {
+                throw "Damaged archive JSON contract broken: $($cargs -join ' ') exit=$ecJ lines=$($jl.Count)"
+            }
+        }
+    }
+    # Plain 'cat' must be byte-exact (no LF -> CRLF translation)
+    $binSrc = "$work\cat_bin.dat"
+    [IO.File]::WriteAllBytes($binSrc, [byte[]](@(0, 10, 13, 10, 26, 255, 10, 10) * 500))
+    foreach ($ext in @('.lz4', '.zst', '.gz', '.zip', '.tar.lz4')) {
+        $catArc = "$work\cat_bin$ext"
+        & $farc a -q $catArc $binSrc
+        $entry = if ($ext -in '.zip', '.tar.lz4') { 'cat_bin.dat' } else { '' }
+        cmd /c "`"$farc`" cat `"$catArc`" $entry > `"$work\cat_bin.out`""
+        if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$work\cat_bin.out").Hash -ne (Get-FileHash $binSrc).Hash) {
+            throw "farc cat on $ext is not byte-exact"
+        }
+    }
     # Concatenated frames decode back to back
     $catLz = "$work\concat.lz4"
     $lzGood = [IO.File]::ReadAllBytes($lzArc)
@@ -927,7 +963,7 @@ if (!$SkipTests) {
     $rawOne = [IO.File]::ReadAllBytes($lzSrc)
     [IO.File]::WriteAllBytes("$work\concat_ref", [byte[]]($rawOne + $rawOne))
     if ((Get-FileHash "$work\concat_ref").Hash -ne (Get-FileHash "$work\concat_out\concat").Hash) { throw "Concatenated .lz4 mismatch" }
-    Write-Host "  [PASS] LZ4 frame: single-file .lz4, .tar.lz4, levels, cat/grep, concatenated frames, corruption & truncation detection (+ .zst)" -ForegroundColor Green
+    Write-Host "  [PASS] LZ4 frame: single-file .lz4, .tar.lz4, levels, cat/grep, concatenated frames, corruption & truncation detection (+ .zst), JSON errors, byte-exact cat" -ForegroundColor Green
 
     # 19c. Uncompressed streaming .tar + ustar magic auto-detect
     $rawTarArc = "$work\farc_raw.tar"
