@@ -110,13 +110,13 @@ if ($RebuildLibs -or !(Test-Path $libZstdA)) {
 
 if ($RebuildLibs -or !(Test-Path $libLz4A)) {
     Write-Host "Building liblz4.a..."
-    for f in lz4 lz4hc lz4frame xxhash; do
+    foreach ($f in 'lz4','lz4hc','lz4frame','xxhash') {
         $o = Join-Path $obj ("lz4_" + $f + ".o")
         $opt = if ($f -eq 'lz4') { '-O3' } else { '-Os' }
         & $gcc $opt -ffunction-sections -fdata-sections -DNDEBUG `
             -I"$root\third_party\lz4" -c "$root\third_party\lz4\$f.c" -o $o
         if ($LASTEXITCODE -ne 0) { throw "Failed compiling lz4\$f.c" }
-    done
+    }
     if (Test-Path $libLz4A) { Remove-Item $libLz4A }
     & $ar rcs $libLz4A @(Get-ChildItem (Join-Path $obj 'lz4_*.o') | Select-Object -ExpandProperty FullName)
     if ($LASTEXITCODE -ne 0) { throw "ar failed for liblz4" }
